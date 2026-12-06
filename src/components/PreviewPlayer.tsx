@@ -28,6 +28,23 @@ interface Props {
   onExport: (offsetMs: number, bgmGain: number, vocalGain: number) => void;
 }
 
+function createPlateReverbIR(ctx: AudioContext, durationSec = 1.8, decay = 2.5): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = sampleRate * durationSec;
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+
+  for (let i = 0; i < length; i++) {
+    const t = i / length;
+    const env = Math.exp(-t * decay);
+    const damping = Math.exp(-t * decay * 1.5);
+    left[i] = (Math.random() * 2 - 1) * env * damping;
+    right[i] = (Math.random() * 2 - 1) * env * damping;
+  }
+  return buffer;
+}
+
 export const PreviewPlayer: React.FC<Props> = ({
   videoBlob,
   vocalData,
@@ -42,29 +59,34 @@ export const PreviewPlayer: React.FC<Props> = ({
   const t = translations[lang];
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [scaleMode, setScaleMode] = useState<ScaleMode>(500); // 200, 500, 1000ms
+  const [scaleMode, setScaleMode] = useState<ScaleMode>(500);
   const [offsetMs, setOffsetMs] = useState(-60);
   const [vocalVol, setVocalVol] = useState(1.4);
   const [masterVol, setMasterVol] = useState(1.0);
 
-  // 再生プログレス（シークバー）
+  // 再生プログレス
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const animFrameRef = useRef<number | null>(null);
   const playbackStartTimeRef = useRef<number>(0);
   const startOffsetRef = useRef<number>(0);
 
-  // エフェクトラック
+  // エフェクトパラメータ
   const [showFxRack, setShowFxRack] = useState(false);
   const [clarity, setClarity] = useState(50);
   const [comp, setComp] = useState(50);
   const [reverb, setReverb] = useState(30);
   const [delay, setDelay] = useState(0);
+  const [bpm, setBpm] = useState(120); // デフォルト 120 BPM
   const [maximizer, setMaximizer] = useState<'off' | 'natural' | 'loud'>('natural');
+
+  // TAP テンポ用タイムスタンプ配列
+  const tapTimesRef = useRef<number[]>([]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrlRef = useRef<string>('');
 
+  // Web Audio 参照
   const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const vocalSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const bgmGainRef = useRef<GainNode | null>(null);
@@ -73,12 +95,25 @@ export const PreviewPlayer: React.FC<Props> = ({
   const vocalDelayRef = useRef<DelayNode | null>(null);
   const vocalBufferRef = useRef<AudioBuffer | null>(null);
 
-  // 全体時間の計算（動画、ボーカル、伴奏の最大値）
+  // リアルタイムエフェクトノード
+  const eqMidCutRef = useRef<BiquadFilterNode | null>(null);
+  const eqHighBoostRef = useRef<BiquadFilterNode | null>(null);
+  const compNodeRef = useRef<DynamicsCompressorNode | null>(null);
+  const compMakeupGainRef = useRef<GainNode | null>(null);
+  const reverbWetGainRef = useRef<GainNode | null>(null);
+  const delayWetGainRef = useRef<GainNode | null>(null);
+  const delayLeftRef = useRef<DelayNode | null>(null);
+  const delayRightRef = useRef<DelayNode | null>(null);
+  const maximizerCompRef = useRef<DynamicsCompressorNode | null>(null);
+  const maximizerMakeupRef = useRef<GainNode | null>(null);
+  const plateIRBufferRef = useRef<AudioBuffer | null>(null);
+
   useEffect(() => {
+    plateIRBufferRef.current = createPlateReverbIR(audioCtx);
+
     const vocalSec = vocalData.length / audioCtx.sampleRate;
     const bgmSec = bgmBuffer ? bgmBuffer.duration : 0;
-    const maxDur = Math.max(vocalSec, bgmSec);
-    setDuration(maxDur);
+    setDuration(Math.max(vocalSec, bgmSec));
 
     if (videoBlob) {
       videoUrlRef.current = URL.createObjectURL(videoBlob);
@@ -112,7 +147,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     if (masterGainRef.current) masterGainRef.current.gain.value = masterVol;
   }, [bgmVol, vocalVol, masterVol]);
 
-  // ★1.2秒（1200ms）のベース遅延マージンで、1000ms戻しも完全にカバー
   const BASE_DELAY_SEC = 1.2;
 
   useEffect(() => {
@@ -122,7 +156,101 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [offsetMs, audioCtx]);
 
-  // プログレスバーの更新ループ
+  // Clarity
+  useEffect(() => {
+    if (eqMidCutRef.current && eqHighBoostRef.current) {
+      const factor = clarity / 100;
+      eqMidCutRef.current.gain.setTargetAtTime(-5 * factor, audioCtx.currentTime, 0.05);
+      eqHighBoostRef.current.gain.setTargetAtTime(6 * factor, audioCtx.currentTime, 0.05);
+    }
+  }, [clarity, audioCtx]);
+
+  // Comp
+  useEffect(() => {
+    if (compNodeRef.current && compMakeupGainRef.current) {
+      const factor = comp / 100;
+      const threshold = -4 - 24 * factor;
+      const ratio = 1.5 + 4.5 * factor;
+      const makeup = 1.0 + 1.0 * factor;
+      compNodeRef.current.threshold.setTargetAtTime(threshold, audioCtx.currentTime, 0.05);
+      compNodeRef.current.ratio.setTargetAtTime(ratio, audioCtx.currentTime, 0.05);
+      compMakeupGainRef.current.gain.setTargetAtTime(makeup, audioCtx.currentTime, 0.05);
+    }
+  }, [comp, audioCtx]);
+
+  // Reverb
+  useEffect(() => {
+    if (reverbWetGainRef.current) {
+      const wet = (reverb / 100) * 0.65;
+      reverbWetGainRef.current.gain.setTargetAtTime(wet, audioCtx.currentTime, 0.05);
+    }
+  }, [reverb, audioCtx]);
+
+  // Delay Wet
+  useEffect(() => {
+    if (delayWetGainRef.current) {
+      const wet = (delay / 100) * 0.45;
+      delayWetGainRef.current.gain.setTargetAtTime(wet, audioCtx.currentTime, 0.05);
+    }
+  }, [delay, audioCtx]);
+
+  // ★ BPM に応じたピンポンディレイ時間のリアルタイム更新
+  useEffect(() => {
+    if (delayLeftRef.current && delayRightRef.current && audioCtx) {
+      // 8分音符 = 30 / BPM
+      const t8th = 30 / bpm;
+      // 付点8分 = 45 / BPM (または 4分音符 = 60 / BPM)
+      const tDotted8th = 45 / bpm;
+
+      delayLeftRef.current.delayTime.setTargetAtTime(t8th, audioCtx.currentTime, 0.05);
+      delayRightRef.current.delayTime.setTargetAtTime(tDotted8th, audioCtx.currentTime, 0.05);
+    }
+  }, [bpm, audioCtx]);
+
+  // ★ TAP テンポ機能
+  const handleTapTempo = () => {
+    const now = performance.now();
+    const times = tapTimesRef.current;
+    times.push(now);
+
+    // 直近2秒以内のタップのみ保持
+    if (times.length > 1 && now - times[times.length - 2] > 2000) {
+      times.splice(0, times.length - 1);
+    }
+    if (times.length > 4) times.shift();
+
+    if (times.length >= 2) {
+      let totalDiff = 0;
+      for (let i = 1; i < times.length; i++) {
+        totalDiff += times[i] - times[i - 1];
+      }
+      const avgDiffMs = totalDiff / (times.length - 1);
+      const calculatedBpm = Math.round(60000 / avgDiffMs);
+      if (calculatedBpm >= 60 && calculatedBpm <= 220) {
+        setBpm(calculatedBpm);
+      }
+    }
+  };
+
+  // Maximizer
+  useEffect(() => {
+    if (maximizerCompRef.current && maximizerMakeupRef.current) {
+      if (maximizer === 'off') {
+        maximizerCompRef.current.threshold.setTargetAtTime(0, audioCtx.currentTime, 0.05);
+        maximizerCompRef.current.ratio.setTargetAtTime(1, audioCtx.currentTime, 0.05);
+        maximizerMakeupRef.current.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.05);
+      } else if (maximizer === 'natural') {
+        maximizerCompRef.current.threshold.setTargetAtTime(-14, audioCtx.currentTime, 0.05);
+        maximizerCompRef.current.ratio.setTargetAtTime(2.5, audioCtx.currentTime, 0.05);
+        maximizerMakeupRef.current.gain.setTargetAtTime(1.25, audioCtx.currentTime, 0.05);
+      } else if (maximizer === 'loud') {
+        maximizerCompRef.current.threshold.setTargetAtTime(-20, audioCtx.currentTime, 0.05);
+        maximizerCompRef.current.ratio.setTargetAtTime(4.0, audioCtx.currentTime, 0.05);
+        maximizerMakeupRef.current.gain.setTargetAtTime(1.6, audioCtx.currentTime, 0.05);
+      }
+    }
+  }, [maximizer, audioCtx]);
+
   const updateProgress = () => {
     if (!isPlaying) return;
     const elapsed = audioCtx.currentTime - playbackStartTimeRef.current;
@@ -156,25 +284,154 @@ export const PreviewPlayer: React.FC<Props> = ({
     playbackStartTimeRef.current = now;
     startOffsetRef.current = fromOffset;
 
+    // マスターリミッター
+    const masterLimiter = audioCtx.createDynamicsCompressor();
+    masterLimiter.threshold.value = -0.5;
+    masterLimiter.ratio.value = 20;
+    masterLimiter.attack.value = 0.001;
+    masterLimiter.release.value = 0.05;
+    masterLimiter.connect(audioCtx.destination);
+
     const masterGain = audioCtx.createGain();
     masterGain.gain.value = masterVol;
-    masterGain.connect(audioCtx.destination);
     masterGainRef.current = masterGain;
 
+    const maximizerComp = audioCtx.createDynamicsCompressor();
+    maximizerComp.attack.value = 0.005;
+    maximizerComp.release.value = 0.15;
+    maximizerCompRef.current = maximizerComp;
+
+    const maximizerMakeup = audioCtx.createGain();
+    maximizerMakeupRef.current = maximizerMakeup;
+
+    if (maximizer === 'off') {
+      maximizerComp.threshold.value = 0;
+      maximizerComp.ratio.value = 1;
+      maximizerMakeup.gain.value = 1.0;
+    } else if (maximizer === 'natural') {
+      maximizerComp.threshold.value = -14;
+      maximizerComp.ratio.value = 2.5;
+      maximizerMakeup.gain.value = 1.25;
+    } else {
+      maximizerComp.threshold.value = -20;
+      maximizerComp.ratio.value = 4.0;
+      maximizerMakeup.gain.value = 1.6;
+    }
+
+    maximizerComp.connect(maximizerMakeup);
+    maximizerMakeup.connect(masterGain);
+    masterGain.connect(masterLimiter);
+
+    // BGM
     const bgmGain = audioCtx.createGain();
     bgmGain.gain.value = bgmVol;
-    bgmGain.connect(masterGain);
+    bgmGain.connect(maximizerComp);
     bgmGainRef.current = bgmGain;
 
-    const vocalGain = audioCtx.createGain();
-    vocalGain.gain.value = vocalVol;
-    vocalGain.connect(masterGain);
-    vocalGainRef.current = vocalGain;
-
-    const vocalDelay = audioCtx.createDelay(2.5); // 最大2.5秒まで許容
+    // ボーカル
+    const vocalDelay = audioCtx.createDelay(2.5);
     vocalDelay.delayTime.value = Math.max(0, BASE_DELAY_SEC + offsetMs / 1000);
-    vocalDelay.connect(vocalGain);
     vocalDelayRef.current = vocalDelay;
+
+    const eqLowCut = audioCtx.createBiquadFilter();
+    eqLowCut.type = 'highpass';
+    eqLowCut.frequency.value = 80;
+
+    const eqMidCut = audioCtx.createBiquadFilter();
+    eqMidCut.type = 'peaking';
+    eqMidCut.frequency.value = 350;
+    eqMidCut.Q.value = 1.0;
+    eqMidCut.gain.value = -5 * (clarity / 100);
+    eqMidCutRef.current = eqMidCut;
+
+    const eqHighBoost = audioCtx.createBiquadFilter();
+    eqHighBoost.type = 'peaking';
+    eqHighBoost.frequency.value = 3500;
+    eqHighBoost.Q.value = 1.2;
+    eqHighBoost.gain.value = 6 * (clarity / 100);
+    eqHighBoostRef.current = eqHighBoost;
+
+    const vocalComp = audioCtx.createDynamicsCompressor();
+    const compFactor = comp / 100;
+    vocalComp.threshold.value = -4 - 24 * compFactor;
+    vocalComp.ratio.value = 1.5 + 4.5 * compFactor;
+    vocalComp.attack.value = 0.003;
+    vocalComp.release.value = 0.25;
+    compNodeRef.current = vocalComp;
+
+    const compMakeup = audioCtx.createGain();
+    compMakeup.gain.value = 1.0 + 1.0 * compFactor;
+    compMakeupGainRef.current = compMakeup;
+
+    const vocalDryOut = audioCtx.createGain();
+
+    vocalDelay.connect(eqLowCut);
+    eqLowCut.connect(eqMidCut);
+    eqMidCut.connect(eqHighBoost);
+    eqHighBoost.connect(vocalComp);
+    vocalComp.connect(compMakeup);
+    compMakeup.connect(vocalDryOut);
+
+    // リバーブ
+    const reverbConvolver = audioCtx.createConvolver();
+    if (plateIRBufferRef.current) {
+      reverbConvolver.buffer = plateIRBufferRef.current;
+    }
+    const reverbWetGain = audioCtx.createGain();
+    reverbWetGain.gain.value = (reverb / 100) * 0.65;
+    reverbWetGainRef.current = reverbWetGain;
+
+    vocalDryOut.connect(reverbConvolver);
+    reverbConvolver.connect(reverbWetGain);
+
+    // ピンポンディレイ（BPM連動）
+    const t8th = 30 / bpm;
+    const tDotted8th = 45 / bpm;
+
+    const delayLeft = audioCtx.createDelay(1.0);
+    delayLeft.delayTime.value = t8th;
+    delayLeftRef.current = delayLeft;
+
+    const delayRight = audioCtx.createDelay(1.0);
+    delayRight.delayTime.value = tDotted8th;
+    delayRightRef.current = delayRight;
+
+    const delayFeedback = audioCtx.createGain();
+    delayFeedback.gain.value = 0.35;
+
+    const delayPannerL = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+    const delayPannerR = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+    if (delayPannerL) delayPannerL.pan.value = -0.7;
+    if (delayPannerR) delayPannerR.pan.value = 0.7;
+
+    const delayWetGain = audioCtx.createGain();
+    delayWetGain.gain.value = (delay / 100) * 0.45;
+    delayWetGainRef.current = delayWetGain;
+
+    vocalDryOut.connect(delayLeft);
+    delayLeft.connect(delayRight);
+    delayRight.connect(delayFeedback);
+    delayFeedback.connect(delayLeft);
+
+    if (delayPannerL && delayPannerR) {
+      delayLeft.connect(delayPannerL);
+      delayRight.connect(delayPannerR);
+      delayPannerL.connect(delayWetGain);
+      delayPannerR.connect(delayWetGain);
+    } else {
+      delayLeft.connect(delayWetGain);
+      delayRight.connect(delayWetGain);
+    }
+
+    const vocalMainGain = audioCtx.createGain();
+    vocalMainGain.gain.value = vocalVol;
+    vocalGainRef.current = vocalMainGain;
+
+    vocalDryOut.connect(vocalMainGain);
+    reverbWetGain.connect(vocalMainGain);
+    delayWetGain.connect(vocalMainGain);
+
+    vocalMainGain.connect(maximizerComp);
 
     if (bgmBuffer && fromOffset < bgmBuffer.duration) {
       const bgmSrc = audioCtx.createBufferSource();
@@ -220,7 +477,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   };
 
-  // 先頭巻き戻し
   const handleRewind = () => {
     pauseAll();
     setCurrentTime(0);
@@ -228,7 +484,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     if (videoRef.current) videoRef.current.currentTime = 0;
   };
 
-  // シーク
   const handleSeek = (newTime: number) => {
     setCurrentTime(newTime);
     startOffsetRef.current = newTime;
@@ -238,7 +493,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   };
 
-  // スケールに応じた最小値・最大値の計算
   const getScaleRange = () => {
     switch (scaleMode) {
       case 200:
@@ -281,7 +535,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         )}
       </div>
 
-      {/* シークバー（プログレスバー） */}
+      {/* シークバー */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
         <div className="flex justify-between text-[11px] font-mono text-slate-400">
           <span>{formatTime(currentTime)}</span>
@@ -301,7 +555,6 @@ export const PreviewPlayer: React.FC<Props> = ({
       {/* コントロールバー */}
       <div className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-xl p-3">
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* 先頭巻き戻し */}
           <button
             onClick={handleRewind}
             title={t.btnRewind}
@@ -310,7 +563,6 @@ export const PreviewPlayer: React.FC<Props> = ({
             <SkipBack className="w-4 h-4" />
           </button>
 
-          {/* 再生 / 一時停止 */}
           <button
             onClick={togglePlay}
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow"
@@ -319,7 +571,6 @@ export const PreviewPlayer: React.FC<Props> = ({
             <span>{isPlaying ? '一時停止' : '再生'}</span>
           </button>
 
-          {/* 録り直し */}
           <button
             onClick={onReset}
             className="flex items-center gap-1.5 text-slate-400 hover:text-slate-200 text-xs px-2.5 py-2 rounded-lg hover:bg-slate-800 transition cursor-pointer"
@@ -329,7 +580,6 @@ export const PreviewPlayer: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* ダウンロード */}
         <button
           onClick={() => onExport(offsetMs, bgmVol, vocalVol)}
           className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow text-xs sm:text-sm"
@@ -341,7 +591,6 @@ export const PreviewPlayer: React.FC<Props> = ({
 
       {/* 基本コントロール（タイミング & バランス） */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
-        {/* タイミング調整ヘッダー & スケール切替 */}
         <div className="space-y-2 pb-3 border-b border-slate-800/60">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
@@ -352,7 +601,6 @@ export const PreviewPlayer: React.FC<Props> = ({
               </span>
             </span>
 
-            {/* スケール切替ボタン [ 200 | 500 | 1000 ] */}
             <div className="flex items-center bg-slate-950 border border-slate-800 p-0.5 rounded-lg text-[10px] font-mono self-start sm:self-auto">
               <span className="text-slate-500 px-1.5">Scale:</span>
               <button
@@ -382,7 +630,6 @@ export const PreviewPlayer: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* スライダー & ステッパー [-5ms] [+5ms] */}
           <div className="flex items-center gap-3 pt-1">
             <button
               onClick={() => setOffsetMs((prev) => Math.max(minRange, prev - 5))}
@@ -417,7 +664,7 @@ export const PreviewPlayer: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 音量バランス調整 (3本: 伴奏, 歌声, マスター) */}
+        {/* 音量バランス調整 */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-1">
             <div className="flex justify-between text-xs text-slate-400">
@@ -475,7 +722,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 🎛️ スタジオ・エフェクトラック（開閉式） */}
+      {/* 🎛️ スタジオ・エフェクトラック */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden text-xs">
         <button
           onClick={() => setShowFxRack(!showFxRack)}
@@ -502,6 +749,7 @@ export const PreviewPlayer: React.FC<Props> = ({
               </p>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+                {/* Clarity (EQ) */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxClarity}</span>
@@ -517,6 +765,7 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
+                {/* 1-Knob Comp */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxComp}</span>
@@ -532,6 +781,7 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
+                {/* Plate Reverb */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxReverb}</span>
@@ -547,7 +797,8 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
-                <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
+                {/* Echo (Delay) ＆ BPM/TAP 連動 */}
+                <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-2">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxDelay}</span>
                     <span className="font-mono text-indigo-300">{delay}%</span>
@@ -560,6 +811,27 @@ export const PreviewPlayer: React.FC<Props> = ({
                     onChange={(e) => setDelay(parseInt(e.target.value, 10))}
                     className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                   />
+
+                  {/* BPM スライダー ＆ TAP ボタン */}
+                  <div className="pt-1.5 border-t border-slate-800/80 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-slate-400 font-mono">BPM: {bpm}</span>
+                      <button
+                        onClick={handleTapTempo}
+                        className="px-2 py-0.5 bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/40 rounded text-[9.5px] font-bold transition active:scale-90 cursor-pointer"
+                      >
+                        {t.fxTap}
+                      </button>
+                    </div>
+                    <input
+                      type="range"
+                      min="60"
+                      max="200"
+                      value={bpm}
+                      onChange={(e) => setBpm(parseInt(e.target.value, 10))}
+                      className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

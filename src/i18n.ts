@@ -65,7 +65,7 @@ export const translations = {
     recGuideBtDesc: 'モニターを【必ずOFF】にし、伴奏を聴きながら自分の声は骨伝導で聴いて歌ってください。録画後にタイミング調整のスケールを [1000ms] にして左にスライドすれば、Bluetooth特有の大きな遅延を完全に相殺できます。',
 
     // エフェクトラック
-    fxRackTitle: '🎛️ スタジオ・エフェクトラック (先行プレビュー)',
+    fxRackTitle: '🎛️ スタジオ・エフェクトラック',
     fxRackVocalHeader: 'ボーカル・プロセッサー',
     fxRackMasterHeader: 'マスタリング & マキシマイザー',
     fxClarity: '明瞭度 (EQ)',
@@ -77,6 +77,8 @@ export const translations = {
     fxPresetOff: 'OFF',
     fxPresetNatural: 'ナチュラル',
     fxPresetLoud: 'ラウド音圧',
+    fxBpm: 'テンポ (BPM)',
+    fxTap: 'TAP',
   },
   en: {
     appTitle: 'Karaoke Practice Machine',
@@ -142,7 +144,7 @@ export const translations = {
     recGuideBtDesc: 'Keep vocal monitor [OFF]. Sing by hearing your voice through bone conduction. In preview, select [1000ms] scale and slide left to completely cancel Bluetooth transmission latency.',
 
     // Effect Rack
-    fxRackTitle: '🎛️ Studio FX Rack (Preview UI)',
+    fxRackTitle: '🎛️ Studio FX Rack',
     fxRackVocalHeader: 'Vocal Processor',
     fxRackMasterHeader: 'Mastering & Maximizer',
     fxClarity: 'Clarity (EQ)',
@@ -154,6 +156,8 @@ export const translations = {
     fxPresetOff: 'OFF',
     fxPresetNatural: 'Natural',
     fxPresetLoud: 'Loud',
+    fxBpm: 'Tempo (BPM)',
+    fxTap: 'TAP',
   },
 };
 
