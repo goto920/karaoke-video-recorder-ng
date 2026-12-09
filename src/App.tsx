@@ -330,10 +330,6 @@ export default function App() {
     setAppState('IDLE');
   };
 
-  const handleExport = (offsetMs: number, bgmGain: number, vocalGain: number) => {
-    const modeText = recordMode === 'video' ? 'MP4 動画' : 'M4A 音声';
-    alert(`エクスポート準備完了!\n形式: ${modeText}\nオフセット: ${offsetMs}ms\nBGM音量: ${Math.round(bgmGain * 100)}%\nボーカル音量: ${Math.round(vocalGain * 100)}%`);
-  };
 
   if (!support) return null;
   if (!support.supported) {
@@ -445,7 +441,6 @@ export default function App() {
             bgmVol={bgmVol}
             setBgmVol={setBgmVol}
             onReset={handleResetToIdle}
-            onExport={handleExport}
           />
         ) : (
           <>

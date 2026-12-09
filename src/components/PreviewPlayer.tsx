@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   SkipBack,
 } from 'lucide-react';
+import { ExportModal } from './ExportModal';
 import { translations, type Language } from '../i18n';
 
 type ScaleMode = 200 | 500 | 1000;
@@ -25,7 +26,6 @@ interface Props {
   bgmVol: number;
   setBgmVol: (vol: number) => void;
   onReset: () => void;
-  onExport: (offsetMs: number, bgmGain: number, vocalGain: number) => void;
 }
 
 function createPlateReverbIR(ctx: AudioContext, durationSec = 1.8, decay = 2.5): AudioBuffer {
@@ -54,7 +54,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   bgmVol,
   setBgmVol,
   onReset,
-  onExport,
 }) => {
   const t = translations[lang];
 
@@ -63,6 +62,9 @@ export const PreviewPlayer: React.FC<Props> = ({
   const [offsetMs, setOffsetMs] = useState(-60);
   const [vocalVol, setVocalVol] = useState(1.4);
   const [masterVol, setMasterVol] = useState(1.0);
+
+  // エクスポートモーダルの開閉
+  const [isExportOpen, setIsExportOpen] = useState(false);
 
   // 再生プログレス
   const [currentTime, setCurrentTime] = useState(0);
@@ -77,16 +79,13 @@ export const PreviewPlayer: React.FC<Props> = ({
   const [comp, setComp] = useState(50);
   const [reverb, setReverb] = useState(30);
   const [delay, setDelay] = useState(0);
-  const [bpm, setBpm] = useState(120); // デフォルト 120 BPM
+  const [bpm, setBpm] = useState(120);
   const [maximizer, setMaximizer] = useState<'off' | 'natural' | 'loud'>('natural');
 
-  // TAP テンポ用タイムスタンプ配列
   const tapTimesRef = useRef<number[]>([]);
-
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrlRef = useRef<string>('');
 
-  // Web Audio 参照
   const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const vocalSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const bgmGainRef = useRef<GainNode | null>(null);
@@ -95,7 +94,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   const vocalDelayRef = useRef<DelayNode | null>(null);
   const vocalBufferRef = useRef<AudioBuffer | null>(null);
 
-  // リアルタイムエフェクトノード
   const eqMidCutRef = useRef<BiquadFilterNode | null>(null);
   const eqHighBoostRef = useRef<BiquadFilterNode | null>(null);
   const compNodeRef = useRef<DynamicsCompressorNode | null>(null);
@@ -140,7 +138,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     };
   }, [videoBlob, vocalData]);
 
-  // 音量変更
   useEffect(() => {
     if (bgmGainRef.current) bgmGainRef.current.gain.value = bgmVol;
     if (vocalGainRef.current) vocalGainRef.current.gain.value = vocalVol;
@@ -156,7 +153,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [offsetMs, audioCtx]);
 
-  // Clarity
   useEffect(() => {
     if (eqMidCutRef.current && eqHighBoostRef.current) {
       const factor = clarity / 100;
@@ -165,7 +161,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [clarity, audioCtx]);
 
-  // Comp
   useEffect(() => {
     if (compNodeRef.current && compMakeupGainRef.current) {
       const factor = comp / 100;
@@ -178,7 +173,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [comp, audioCtx]);
 
-  // Reverb
   useEffect(() => {
     if (reverbWetGainRef.current) {
       const wet = (reverb / 100) * 0.65;
@@ -186,7 +180,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [reverb, audioCtx]);
 
-  // Delay Wet
   useEffect(() => {
     if (delayWetGainRef.current) {
       const wet = (delay / 100) * 0.45;
@@ -194,31 +187,23 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [delay, audioCtx]);
 
-  // ★ BPM に応じたピンポンディレイ時間のリアルタイム更新
   useEffect(() => {
     if (delayLeftRef.current && delayRightRef.current && audioCtx) {
-      // 8分音符 = 30 / BPM
       const t8th = 30 / bpm;
-      // 付点8分 = 45 / BPM (または 4分音符 = 60 / BPM)
       const tDotted8th = 45 / bpm;
-
       delayLeftRef.current.delayTime.setTargetAtTime(t8th, audioCtx.currentTime, 0.05);
       delayRightRef.current.delayTime.setTargetAtTime(tDotted8th, audioCtx.currentTime, 0.05);
     }
   }, [bpm, audioCtx]);
 
-  // ★ TAP テンポ機能
   const handleTapTempo = () => {
     const now = performance.now();
     const times = tapTimesRef.current;
     times.push(now);
-
-    // 直近2秒以内のタップのみ保持
     if (times.length > 1 && now - times[times.length - 2] > 2000) {
       times.splice(0, times.length - 1);
     }
     if (times.length > 4) times.shift();
-
     if (times.length >= 2) {
       let totalDiff = 0;
       for (let i = 1; i < times.length; i++) {
@@ -232,7 +217,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   };
 
-  // Maximizer
   useEffect(() => {
     if (maximizerCompRef.current && maximizerMakeupRef.current) {
       if (maximizer === 'off') {
@@ -284,7 +268,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     playbackStartTimeRef.current = now;
     startOffsetRef.current = fromOffset;
 
-    // マスターリミッター
     const masterLimiter = audioCtx.createDynamicsCompressor();
     masterLimiter.threshold.value = -0.5;
     masterLimiter.ratio.value = 20;
@@ -322,13 +305,11 @@ export const PreviewPlayer: React.FC<Props> = ({
     maximizerMakeup.connect(masterGain);
     masterGain.connect(masterLimiter);
 
-    // BGM
     const bgmGain = audioCtx.createGain();
     bgmGain.gain.value = bgmVol;
     bgmGain.connect(maximizerComp);
     bgmGainRef.current = bgmGain;
 
-    // ボーカル
     const vocalDelay = audioCtx.createDelay(2.5);
     vocalDelay.delayTime.value = Math.max(0, BASE_DELAY_SEC + offsetMs / 1000);
     vocalDelayRef.current = vocalDelay;
@@ -342,14 +323,12 @@ export const PreviewPlayer: React.FC<Props> = ({
     eqMidCut.frequency.value = 350;
     eqMidCut.Q.value = 1.0;
     eqMidCut.gain.value = -5 * (clarity / 100);
-    eqMidCutRef.current = eqMidCut;
 
     const eqHighBoost = audioCtx.createBiquadFilter();
     eqHighBoost.type = 'peaking';
     eqHighBoost.frequency.value = 3500;
     eqHighBoost.Q.value = 1.2;
     eqHighBoost.gain.value = 6 * (clarity / 100);
-    eqHighBoostRef.current = eqHighBoost;
 
     const vocalComp = audioCtx.createDynamicsCompressor();
     const compFactor = comp / 100;
@@ -372,7 +351,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     vocalComp.connect(compMakeup);
     compMakeup.connect(vocalDryOut);
 
-    // リバーブ
     const reverbConvolver = audioCtx.createConvolver();
     if (plateIRBufferRef.current) {
       reverbConvolver.buffer = plateIRBufferRef.current;
@@ -384,7 +362,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     vocalDryOut.connect(reverbConvolver);
     reverbConvolver.connect(reverbWetGain);
 
-    // ピンポンディレイ（BPM連動）
     const t8th = 30 / bpm;
     const tDotted8th = 45 / bpm;
 
@@ -513,7 +490,6 @@ export const PreviewPlayer: React.FC<Props> = ({
 
   return (
     <div className="w-full flex flex-col gap-5">
-      {/* プレビュービューポート */}
       <div className="relative aspect-video bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center">
         {videoBlob ? (
           <video
@@ -535,7 +511,6 @@ export const PreviewPlayer: React.FC<Props> = ({
         )}
       </div>
 
-      {/* シークバー */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
         <div className="flex justify-between text-[11px] font-mono text-slate-400">
           <span>{formatTime(currentTime)}</span>
@@ -552,7 +527,6 @@ export const PreviewPlayer: React.FC<Props> = ({
         />
       </div>
 
-      {/* コントロールバー */}
       <div className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-xl p-3">
         <div className="flex items-center gap-2 sm:gap-3">
           <button
@@ -580,8 +554,12 @@ export const PreviewPlayer: React.FC<Props> = ({
           </button>
         </div>
 
+        {/* ★エクスポートモーダルを開く */}
         <button
-          onClick={() => onExport(offsetMs, bgmVol, vocalVol)}
+          onClick={() => {
+            pauseAll();
+            setIsExportOpen(true);
+          }}
           className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow text-xs sm:text-sm"
         >
           <Download className="w-4 h-4" />
@@ -589,7 +567,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* 基本コントロール（タイミング & バランス） */}
+      {/* タイミング & バランス */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
         <div className="space-y-2 pb-3 border-b border-slate-800/60">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -664,7 +642,6 @@ export const PreviewPlayer: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 音量バランス調整 */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-1">
             <div className="flex justify-between text-xs text-slate-400">
@@ -722,7 +699,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 🎛️ スタジオ・エフェクトラック */}
+      {/* エフェクトラック */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden text-xs">
         <button
           onClick={() => setShowFxRack(!showFxRack)}
@@ -741,7 +718,6 @@ export const PreviewPlayer: React.FC<Props> = ({
 
         {showFxRack && (
           <div className="p-4 pt-2 border-t border-slate-800/60 space-y-5 bg-slate-950/60">
-            {/* 1. ボーカル専用チャンネルストリップ */}
             <div className="space-y-3">
               <p className="text-[11px] font-bold text-indigo-400 tracking-wider uppercase flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" />
@@ -749,7 +725,6 @@ export const PreviewPlayer: React.FC<Props> = ({
               </p>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-                {/* Clarity (EQ) */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxClarity}</span>
@@ -765,7 +740,6 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
-                {/* 1-Knob Comp */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxComp}</span>
@@ -781,7 +755,6 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
-                {/* Plate Reverb */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-1.5">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxReverb}</span>
@@ -797,7 +770,6 @@ export const PreviewPlayer: React.FC<Props> = ({
                   />
                 </div>
 
-                {/* Echo (Delay) ＆ BPM/TAP 連動 */}
                 <div className="bg-slate-900/90 border border-slate-800 p-2.5 rounded-lg space-y-2">
                   <div className="flex justify-between text-slate-400">
                     <span>{t.fxDelay}</span>
@@ -812,7 +784,6 @@ export const PreviewPlayer: React.FC<Props> = ({
                     className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                   />
 
-                  {/* BPM スライダー ＆ TAP ボタン */}
                   <div className="pt-1.5 border-t border-slate-800/80 space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] text-slate-400 font-mono">BPM: {bpm}</span>
@@ -836,7 +807,6 @@ export const PreviewPlayer: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* 2. マスタリング & 3バンドマキシマイザー */}
             <div className="space-y-3 pt-3 border-t border-slate-800/60">
               <p className="text-[11px] font-bold text-emerald-400 tracking-wider uppercase">
                 {t.fxRackMasterHeader}
@@ -879,6 +849,29 @@ export const PreviewPlayer: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* ★エクスポート選択モーダル */}
+      <ExportModal
+        isOpen={isExportOpen}
+        onClose={() => setIsExportOpen(false)}
+        lang={lang}
+        videoBlob={videoBlob}
+        bgmBuffer={bgmBuffer}
+        vocalData={vocalData}
+        sampleRate={audioCtx.sampleRate}
+        renderParams={{
+          offsetMs,
+          bgmVol,
+          vocalVol,
+          masterVol,
+          clarity,
+          comp,
+          reverb,
+          delay,
+          bpm,
+          maximizer,
+        }}
+      />
     </div>
   );
 };

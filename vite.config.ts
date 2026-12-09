@@ -21,6 +21,18 @@ const buildDate = `${getPart('year')}-${getPart('month')}-${getPart('day')} ${ge
 
 export default defineConfig({
   base: './',
+  server: {
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
+  },
+  preview: {
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),
