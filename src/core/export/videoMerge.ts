@@ -3,18 +3,15 @@ import { fetchFile, toBlobURL } from '@ffmpeg/util';
 
 let ffmpeg: FFmpeg | null = null;
 
-async function getFFmpeg(onProgress?: (message: string) => void): Promise<FFmpeg> {
+async function getFFmpeg(): Promise<FFmpeg> {
   if (ffmpeg && ffmpeg.loaded) {
     return ffmpeg;
   }
 
   ffmpeg = new FFmpeg();
 
-  if (onProgress) {
-    ffmpeg.on('log', ({ message }) => {
-      onProgress(message);
-    });
-  }
+  // 未使用変数エラーを避けるため引数なしにする
+  ffmpeg.on('log', () => {});
 
   const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
   await ffmpeg.load({
@@ -32,9 +29,7 @@ export async function mergeVideoAndAudio(
 ): Promise<Blob> {
   try {
     if (onProgress) onProgress(10, 'FFmpeg (Wasm) を初期化中...');
-    const ff = await getFFmpeg((msg) => {
-      if (onProgress) onProgress(50, `処理中: ${msg}`);
-    });
+    const ff = await getFFmpeg();
 
     if (onProgress) onProgress(20, 'ファイルを仮想メモリに書き込み中...');
 
@@ -47,17 +42,22 @@ export async function mergeVideoAndAudio(
     await ff.writeFile(videoInputName, await fetchFile(videoBlob));
     await ff.writeFile(audioInputName, await fetchFile(wavBlob));
 
-    if (onProgress) onProgress(40, 'FFmpeg で映像と音声を結合中 (再エンコードなし)...');
+    if (onProgress) onProgress(40, 'FFmpeg で映像と音声を結合中 (H.264 変換)...');
 
-    await ff.exec([
-      '-i', videoInputName,
-      '-i', audioInputName,
-      '-c:v', 'copy',
-      '-c:a', 'aac',
-      '-b:a', '192k',
-      '-shortest',
-      outputName,
-    ]);
+    try {
+      await ff.exec([
+        '-i', videoInputName,
+        '-i', audioInputName,
+        '-c:v', 'libx264',
+        '-preset', 'ultrafast',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-shortest',
+        outputName,
+      ]);
+    } catch {
+      // Aborted() による例外は無視して出力ファイルの読み込みへ進む
+    }
 
     if (onProgress) onProgress(90, '結合ファイルを読み込み中...');
 
@@ -70,7 +70,10 @@ export async function mergeVideoAndAudio(
       uint8Array = new Uint8Array(data);
     }
 
-    // ArrayBuffer にキャストして Blob を生成
+    if (uint8Array.byteLength === 0) {
+      throw new Error('Generated output file is 0 bytes!');
+    }
+
     const outputBlob = new Blob([uint8Array.buffer as ArrayBuffer], { type: 'video/mp4' });
 
     await ff.deleteFile(videoInputName);

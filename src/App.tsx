@@ -1,3 +1,4 @@
+
 // src/App.tsx
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { checkBrowserSupport } from './core/compatibility';
@@ -19,6 +20,7 @@ import {
   Settings2,
   RotateCw,
   HelpCircle,
+  Smartphone,
 } from 'lucide-react';
 
 type AppState = 'IDLE' | 'COUNTDOWN' | 'RECORDING' | 'PREVIEW';
@@ -33,7 +35,7 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>('IDLE');
   const [recordMode, setRecordMode] = useState<RecordMode>('video');
   const [countdown, setCountdown] = useState(3);
-  const [isHelpOpen, setIsHelpOpen] = useState(false); // ★ヘルプモーダル
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
 
   // デバイス一覧
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
@@ -330,7 +332,6 @@ export default function App() {
     setAppState('IDLE');
   };
 
-
   if (!support) return null;
   if (!support.supported) {
     return <UnsupportedNotice reasons={support.reasons} />;
@@ -346,7 +347,17 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 flex flex-col items-center">
-      {/* ヘッダーエリア */}
+      {/* スマホ縦持ち時の「横向き推奨」オーバーレイ (CSS media queryで縦長の時のみ表示) */}
+      <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex-col items-center justify-center p-6 text-center gap-4 hidden portrait:flex">
+        <div className="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 animate-bounce">
+          <Smartphone className="w-8 h-8 rotate-90" />
+        </div>
+        <div className="space-y-2 max-w-xs">
+          <h2 className="text-base font-bold text-white">{t.rotateDeviceTitle}</h2>
+          <p className="text-xs text-slate-400 leading-relaxed">{t.rotateDeviceDesc}</p>
+        </div>
+      </div>
+
       <header className="w-full max-w-2xl flex items-center justify-between py-4 border-b border-slate-800 mb-6">
         <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
           <span>🎤</span> {t.appTitle}
@@ -357,7 +368,6 @@ export default function App() {
             {t.compatOk}
           </span>
 
-          {/* ★右上の丸囲みヘルプボタン [ ? ] */}
           <button
             onClick={() => setIsHelpOpen(true)}
             title="使い方・推奨環境"
@@ -366,7 +376,6 @@ export default function App() {
             <HelpCircle className="w-4 h-4 text-indigo-400" />
           </button>
 
-          {/* 手動リロードボタン */}
           <button
             onClick={() => window.location.reload()}
             title={t.reloadTooltip}
@@ -375,7 +384,6 @@ export default function App() {
             <RotateCw className="w-4 h-4" />
           </button>
 
-          {/* 言語切り替え */}
           <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-xs">
             <Globe className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-1" />
             <button
@@ -403,7 +411,6 @@ export default function App() {
       </header>
 
       <main className="w-full max-w-2xl flex flex-col gap-5">
-        {/* モード切替タブ */}
         {appState === 'IDLE' && (
           <div className="flex bg-slate-900 border border-slate-800 p-1 rounded-xl self-center w-full sm:w-auto text-xs font-semibold">
             <button
@@ -451,7 +458,7 @@ export default function App() {
                   autoPlay
                   playsInline
                   muted
-                  className="w-full h-full object-cover -scale-x-100"
+                  className="w-full h-full object-contain bg-black -scale-x-100"
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center gap-3 text-center p-6">
@@ -498,7 +505,6 @@ export default function App() {
 
             {isReady && (
               <div className="space-y-4">
-                {/* 伴奏選択 ＆ 録音中BGM音量 ＆ 録音ボタン */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
                     <label className="flex items-center gap-2.5 text-xs text-slate-300 bg-slate-800/80 hover:bg-slate-800 px-3.5 py-2.5 rounded-lg border border-slate-700 cursor-pointer w-full sm:w-auto transition">
@@ -552,7 +558,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* デバイス選択 */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
                     <Settings2 className="w-4 h-4 text-indigo-400" />
@@ -600,7 +605,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* VUメーター */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-1.5 text-slate-300 font-medium">
@@ -649,7 +653,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* マイクモニター設定 */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -698,10 +701,7 @@ export default function App() {
         Build: {__BUILD_DATE__}
       </footer>
 
-      {/* ヘルプモーダル (？ボタンで開く) */}
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} lang={lang} />
-
-      {/* PWA 更新通知 */}
       <ReloadPrompt lang={lang} />
     </div>
   );

@@ -11,6 +11,8 @@ import {
   Sparkles,
   SlidersHorizontal,
   SkipBack,
+  Maximize2,
+  CircleDot,
 } from 'lucide-react';
 import { ExportModal } from './ExportModal';
 import { translations, type Language } from '../i18n';
@@ -62,18 +64,13 @@ export const PreviewPlayer: React.FC<Props> = ({
   const [offsetMs, setOffsetMs] = useState(-60);
   const [vocalVol, setVocalVol] = useState(1.4);
   const [masterVol, setMasterVol] = useState(1.0);
+  const [duration, setDuration] = useState(1);
+  const [currentTime, setCurrentTime] = useState(0); // ★Reactステートで管理
 
-  // エクスポートモーダルの開閉
-  const [isExportOpen, setIsExportOpen] = useState(false);
-
-  // 再生プログレス
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
   const animFrameRef = useRef<number | null>(null);
   const playbackStartTimeRef = useRef<number>(0);
   const startOffsetRef = useRef<number>(0);
 
-  // エフェクトパラメータ
   const [showFxRack, setShowFxRack] = useState(false);
   const [clarity, setClarity] = useState(50);
   const [comp, setComp] = useState(50);
@@ -84,6 +81,7 @@ export const PreviewPlayer: React.FC<Props> = ({
 
   const tapTimesRef = useRef<number[]>([]);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const videoContainerRef = useRef<HTMLDivElement>(null);
   const videoUrlRef = useRef<string>('');
 
   const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -105,13 +103,15 @@ export const PreviewPlayer: React.FC<Props> = ({
   const maximizerCompRef = useRef<DynamicsCompressorNode | null>(null);
   const maximizerMakeupRef = useRef<GainNode | null>(null);
   const plateIRBufferRef = useRef<AudioBuffer | null>(null);
+  const [isExportOpen, setIsExportOpen] = useState(false);
 
   useEffect(() => {
     plateIRBufferRef.current = createPlateReverbIR(audioCtx);
 
-    const vocalSec = vocalData.length / audioCtx.sampleRate;
+    const vocalSec = vocalData && vocalData.length > 0 ? vocalData.length / audioCtx.sampleRate : 0;
     const bgmSec = bgmBuffer ? bgmBuffer.duration : 0;
-    setDuration(Math.max(vocalSec, bgmSec));
+    const maxDur = Math.max(vocalSec, bgmSec, 0.1);
+    setDuration(maxDur);
 
     if (videoBlob) {
       videoUrlRef.current = URL.createObjectURL(videoBlob);
@@ -127,16 +127,18 @@ export const PreviewPlayer: React.FC<Props> = ({
       }
     }
 
-    const vBuf = audioCtx.createBuffer(1, vocalData.length, audioCtx.sampleRate);
-    vBuf.getChannelData(0).set(vocalData);
-    vocalBufferRef.current = vBuf;
+    if (vocalData && vocalData.length > 0) {
+      const vBuf = audioCtx.createBuffer(1, vocalData.length, audioCtx.sampleRate);
+      vBuf.getChannelData(0).set(vocalData);
+      vocalBufferRef.current = vBuf;
+    }
 
     return () => {
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       stopAudio();
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [videoBlob, vocalData]);
+  }, [videoBlob, vocalData, bgmBuffer, audioCtx]);
 
   useEffect(() => {
     if (bgmGainRef.current) bgmGainRef.current.gain.value = bgmVol;
@@ -235,16 +237,25 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   }, [maximizer, audioCtx]);
 
+  const formatTime = (sec: number) => {
+    if (isNaN(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
+
   const updateProgress = () => {
     if (!isPlaying) return;
     const elapsed = audioCtx.currentTime - playbackStartTimeRef.current;
     const cur = startOffsetRef.current + elapsed;
+
+    setCurrentTime(cur);
+
     if (cur >= duration && duration > 0) {
       pauseAll();
       setCurrentTime(0);
       startOffsetRef.current = 0;
     } else {
-      setCurrentTime(cur);
       animFrameRef.current = requestAnimationFrame(updateProgress);
     }
   };
@@ -258,7 +269,7 @@ export const PreviewPlayer: React.FC<Props> = ({
     vocalSourceRef.current = null;
   };
 
-  const playAll = (fromOffset = currentTime) => {
+  const playAll = (fromOffset = 0) => {
     stopAudio();
     if (audioCtx.state === 'suspended') {
       audioCtx.resume();
@@ -470,6 +481,15 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
   };
 
+  const toggleFullscreen = () => {
+    if (!videoContainerRef.current) return;
+    if (!document.fullscreenElement) {
+      videoContainerRef.current.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  };
+
   const getScaleRange = () => {
     switch (scaleMode) {
       case 200:
@@ -482,21 +502,18 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
   const { min: minRange, max: maxRange } = getScaleRange();
 
-  const formatTime = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
-
   return (
-    <div className="w-full flex flex-col gap-5">
-      <div className="relative aspect-video bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center">
+    <div className="w-full flex flex-col gap-4">
+      <div
+        ref={videoContainerRef}
+        className="relative aspect-video bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center group"
+      >
         {videoBlob ? (
           <video
             ref={videoRef}
             playsInline
             muted
-            className="w-full h-full object-cover -scale-x-100"
+            className="w-full h-full object-contain bg-black -scale-x-100"
           />
         ) : (
           <div className="flex flex-col items-center justify-center gap-3 text-center p-6">
@@ -509,8 +526,25 @@ export const PreviewPlayer: React.FC<Props> = ({
             </div>
           </div>
         )}
+
+        {/* 🎬 画面上の常時タイマー表示オーバーレイ */}
+        <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-950/70 backdrop-blur-md px-3 py-1 rounded-full border border-slate-800/80 text-[11px] font-mono text-slate-200 shadow">
+          <CircleDot className={`w-3 h-3 ${isPlaying ? 'text-red-500 animate-pulse' : 'text-slate-500'}`} />
+          <span>{formatTime(currentTime)}</span> / <span>{formatTime(duration)}</span>
+        </div>
+
+        {videoBlob && (
+          <button
+            onClick={toggleFullscreen}
+            title={t.fullscreen}
+            className="absolute bottom-3 right-3 p-2 bg-slate-950/70 hover:bg-slate-900 text-white rounded-xl backdrop-blur-sm opacity-80 group-hover:opacity-100 transition active:scale-95 cursor-pointer shadow"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
+      {/* シークバー (Reactステート駆動) */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
         <div className="flex justify-between text-[11px] font-mono text-slate-400">
           <span>{formatTime(currentTime)}</span>
@@ -522,11 +556,13 @@ export const PreviewPlayer: React.FC<Props> = ({
           max={duration || 100}
           step="0.1"
           value={currentTime}
+          disabled={!duration}
           onChange={(e) => handleSeek(parseFloat(e.target.value))}
-          className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+          className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500 disabled:opacity-50"
         />
       </div>
 
+      {/* コントロールバー */}
       <div className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-xl p-3">
         <div className="flex items-center gap-2 sm:gap-3">
           <button
@@ -539,7 +575,8 @@ export const PreviewPlayer: React.FC<Props> = ({
 
           <button
             onClick={togglePlay}
-            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow"
+            disabled={!duration}
+            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow disabled:opacity-50"
           >
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             <span>{isPlaying ? '一時停止' : '再生'}</span>
@@ -554,12 +591,8 @@ export const PreviewPlayer: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* ★エクスポートモーダルを開く */}
         <button
-          onClick={() => {
-            pauseAll();
-            setIsExportOpen(true);
-          }}
+          onClick={() => setIsExportOpen(true)}
           className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow text-xs sm:text-sm"
         >
           <Download className="w-4 h-4" />
@@ -850,7 +883,6 @@ export const PreviewPlayer: React.FC<Props> = ({
         )}
       </div>
 
-      {/* ★エクスポート選択モーダル */}
       <ExportModal
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}

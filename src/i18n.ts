@@ -33,6 +33,7 @@ export const translations = {
     vocalVolume: '歌声音量',
     masterVolume: 'マスター音量 (全体)',
     btnRewind: '先頭に戻る',
+    fullscreen: 'フルスクリーン',
 
     deviceSelectTitle: '使用する機器の選択',
     micSelect: 'マイク:',
@@ -46,6 +47,10 @@ export const translations = {
     modeVideo: '📹 動画＋音声',
     modeAudio: '🎙️ 音声のみ',
     audioOnlyActive: '音声のみ収録モード (カメラOFF)',
+
+    // 横向き推奨オーバーレイ
+    rotateDeviceTitle: 'スマートフォンを横向きにしてください',
+    rotateDeviceDesc: 'このアプリは横長（16:9）での歌唱・撮影・編集に最適化されています。端末を横向きに構えてお楽しみください。',
 
     // ヘルプモーダル
     helpTitle: '使い方・推奨環境ガイド',
@@ -112,6 +117,7 @@ export const translations = {
     vocalVolume: 'Vocal Volume',
     masterVolume: 'Master Volume',
     btnRewind: 'Rewind to Start',
+    fullscreen: 'Fullscreen',
 
     deviceSelectTitle: 'Device Selection',
     micSelect: 'Mic:',
@@ -125,6 +131,10 @@ export const translations = {
     modeVideo: '📹 Video + Audio',
     modeAudio: '🎙️ Audio Only',
     audioOnlyActive: 'Audio Only Mode (Camera Off)',
+
+    // Rotate Notice
+    rotateDeviceTitle: 'Please Rotate Your Device',
+    rotateDeviceDesc: 'This app is optimized for landscape (16:9) singing, recording, and editing. Please rotate your device to landscape mode.',
 
     // Help Modal
     helpTitle: 'User Guide & Best Setups',
