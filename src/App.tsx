@@ -1,4 +1,3 @@
-
 // src/App.tsx
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { checkBrowserSupport } from './core/compatibility';
@@ -36,6 +35,12 @@ export default function App() {
   const [recordMode, setRecordMode] = useState<RecordMode>('video');
   const [countdown, setCountdown] = useState(3);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+
+  // 録画中・再生中のプログレス管理
+  const [recCurrentTime, setRecCurrentTime] = useState(0);
+  const [recDuration, setRecDuration] = useState(0);
+  const recAnimFrameRef = useRef<number | null>(null);
+  const recPlaybackStartRef = useRef<number>(0);
 
   // デバイス一覧
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
@@ -234,6 +239,7 @@ export default function App() {
       const decoded = await audioCtxRef.current.decodeAudioData(arrayBuffer);
       bgmBufferRef.current = decoded;
       setBgmName(file.name);
+      setRecDuration(decoded.duration); // ★伴奏の長さをセット
     } catch (err) {
       console.error(err);
       alert('音声ファイルのデコードに失敗しました。対応形式: MP3, WAV, AAC, MP4');
@@ -256,12 +262,26 @@ export default function App() {
     }, 1000);
   };
 
+  // 録音中のシークバー進行ループ
+  const updateRecProgress = () => {
+    if (!audioCtxRef.current) return;
+    const elapsed = audioCtxRef.current.currentTime - recPlaybackStartRef.current;
+    setRecCurrentTime(elapsed);
+
+    if (bgmBufferRef.current && elapsed >= bgmBufferRef.current.duration) {
+      stopRecording(); // 曲が終わったら自動停止
+    } else {
+      recAnimFrameRef.current = requestAnimationFrame(updateRecProgress);
+    }
+  };
+
   const startRecording = () => {
     if (!audioCtxRef.current || !workletNodeRef.current) return;
     const ctx = audioCtxRef.current;
     if (ctx.state === 'suspended') ctx.resume();
 
     setAppState('RECORDING');
+    setRecCurrentTime(0);
     recordedChunksRef.current = [];
     videoBlobsRef.current = [];
 
@@ -291,9 +311,19 @@ export default function App() {
       bgmSource.start();
       bgmSourceRef.current = bgmSource;
     }
+
+      // 録音中のシークバー連動開始 (オケ有無に関わらず)
+      recPlaybackStartRef.current = ctx.currentTime;
+      if (recAnimFrameRef.current) cancelAnimationFrame(recAnimFrameRef.current);
+      recAnimFrameRef.current = requestAnimationFrame(updateRecProgress);
   };
 
   const stopRecording = () => {
+    if (recAnimFrameRef.current) {
+      cancelAnimationFrame(recAnimFrameRef.current);
+      recAnimFrameRef.current = null;
+    }
+
     try {
       bgmSourceRef.current?.stop();
     } catch {}
@@ -325,11 +355,20 @@ export default function App() {
   };
 
   const handleResetToIdle = () => {
+    if (recAnimFrameRef.current) cancelAnimationFrame(recAnimFrameRef.current);
     setRecordedVideoBlob(null);
     setRecordedVocal(null);
     videoBlobsRef.current = [];
     recordedChunksRef.current = [];
+    setRecCurrentTime(0);
     setAppState('IDLE');
+  };
+
+  const formatRecTime = (sec: number) => {
+    if (isNaN(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
   if (!support) return null;
@@ -347,7 +386,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 flex flex-col items-center">
-      {/* スマホ縦持ち時の「横向き推奨」オーバーレイ (CSS media queryで縦長の時のみ表示) */}
       <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex-col items-center justify-center p-6 text-center gap-4 hidden portrait:flex">
         <div className="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 animate-bounce">
           <Smartphone className="w-8 h-8 rotate-90" />
@@ -496,12 +534,32 @@ export default function App() {
               )}
 
               {appState === 'RECORDING' && (
-                <div className="absolute top-4 left-4 flex items-center gap-2 bg-red-600/90 text-white text-xs px-3 py-1.5 rounded-full font-bold shadow-lg animate-pulse">
+                <div className="absolute top-4 left-4 flex items-center gap-2 bg-red-600/90 text-white text-xs px-3 py-1.5 rounded-full font-bold shadow-lg animate-pulse font-mono">
                   <CircleDot className="w-4 h-4" />
                   <span>{recordMode === 'video' ? t.recordingBadge : t.recordingBadgeAudio}</span>
+                  <span>{formatRecTime(recCurrentTime)} / {formatRecTime(recDuration)}</span>
                 </div>
               )}
             </div>
+
+            {/* ★録画中（伴奏再生中）のリアルタイムシークバー */}
+            {bgmBufferRef.current && (
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                <div className="flex justify-between text-[11px] font-mono text-slate-400">
+                  <span>{formatRecTime(recCurrentTime)}</span>
+                  <span>{formatRecTime(recDuration)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max={recDuration || 100}
+                  step="0.1"
+                  value={recCurrentTime}
+                  disabled
+                  className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none accent-indigo-500 opacity-80"
+                />
+              </div>
+            )}
 
             {isReady && (
               <div className="space-y-4">

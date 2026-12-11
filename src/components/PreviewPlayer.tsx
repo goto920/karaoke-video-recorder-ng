@@ -65,7 +65,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   const [vocalVol, setVocalVol] = useState(1.4);
   const [masterVol, setMasterVol] = useState(1.0);
   const [duration, setDuration] = useState(1);
-  const [currentTime, setCurrentTime] = useState(0); // ★Reactステートで管理
+  const [currentTime, setCurrentTime] = useState(0);
 
   const animFrameRef = useRef<number | null>(null);
   const playbackStartTimeRef = useRef<number>(0);
@@ -111,6 +111,7 @@ export const PreviewPlayer: React.FC<Props> = ({
     const vocalSec = vocalData && vocalData.length > 0 ? vocalData.length / audioCtx.sampleRate : 0;
     const bgmSec = bgmBuffer ? bgmBuffer.duration : 0;
     const maxDur = Math.max(vocalSec, bgmSec, 0.1);
+//    console.log('[SeekDebug] Init Preview duration:', maxDur);
     setDuration(maxDur);
 
     if (videoBlob) {
@@ -121,6 +122,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         videoRef.current.muted = true;
         videoRef.current.onloadedmetadata = () => {
           if (videoRef.current?.duration) {
+//            console.log('[SeekDebug] Video metadata duration:', videoRef.current.duration);
             setDuration((prev) => Math.max(prev, videoRef.current?.duration || 0));
           }
         };
@@ -136,7 +138,10 @@ export const PreviewPlayer: React.FC<Props> = ({
     return () => {
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       stopAudio();
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (animFrameRef.current) {
+//        console.log('[SeekDebug] Cleanup cancelAnimationFrame:', animFrameRef.current);
+        cancelAnimationFrame(animFrameRef.current);
+      }
     };
   }, [videoBlob, vocalData, bgmBuffer, audioCtx]);
 
@@ -245,13 +250,14 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const updateProgress = () => {
-    if (!isPlaying) return;
     const elapsed = audioCtx.currentTime - playbackStartTimeRef.current;
     const cur = startOffsetRef.current + elapsed;
+//    console.log('[SeekDebug] updateProgress fired -> isPlaying:', isPlaying, 'elapsed:', elapsed.toFixed(2), 'cur:', cur.toFixed(2), 'duration:', duration);
 
     setCurrentTime(cur);
 
     if (cur >= duration && duration > 0) {
+//      console.log('[SeekDebug] Reached end of duration, pausing.');
       pauseAll();
       setCurrentTime(0);
       startOffsetRef.current = 0;
@@ -261,6 +267,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const stopAudio = () => {
+//    console.log('[SeekDebug] stopAudio called');
     try {
       bgmSourceRef.current?.stop();
       vocalSourceRef.current?.stop();
@@ -270,6 +277,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const playAll = (fromOffset = 0) => {
+//    console.log('[SeekDebug] playAll called, fromOffset:', fromOffset);
     stopAudio();
     if (audioCtx.state === 'suspended') {
       audioCtx.resume();
@@ -445,19 +453,26 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
 
     setIsPlaying(true);
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     animFrameRef.current = requestAnimationFrame(updateProgress);
+//    console.log('[SeekDebug] playAll finished, requested animation frame:', animFrameRef.current);
   };
 
   const pauseAll = () => {
+//    console.log('[SeekDebug] pauseAll called, cancelAnimationFrame ID:', animFrameRef.current);
     stopAudio();
     if (videoRef.current) {
       videoRef.current.pause();
     }
-    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
     setIsPlaying(false);
   };
 
   const togglePlay = () => {
+//    console.log('[SeekDebug] togglePlay clicked, current isPlaying:', isPlaying);
     if (isPlaying) {
       pauseAll();
     } else {
@@ -466,6 +481,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const handleRewind = () => {
+//    console.log('[SeekDebug] handleRewind clicked');
     pauseAll();
     setCurrentTime(0);
     startOffsetRef.current = 0;
@@ -473,6 +489,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const handleSeek = (newTime: number) => {
+//    console.log('[SeekDebug] handleSeek to:', newTime);
     setCurrentTime(newTime);
     startOffsetRef.current = newTime;
     if (videoRef.current) videoRef.current.currentTime = newTime;
@@ -527,7 +544,6 @@ export const PreviewPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 🎬 画面上の常時タイマー表示オーバーレイ */}
         <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-950/70 backdrop-blur-md px-3 py-1 rounded-full border border-slate-800/80 text-[11px] font-mono text-slate-200 shadow">
           <CircleDot className={`w-3 h-3 ${isPlaying ? 'text-red-500 animate-pulse' : 'text-slate-500'}`} />
           <span>{formatTime(currentTime)}</span> / <span>{formatTime(duration)}</span>
@@ -544,7 +560,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         )}
       </div>
 
-      {/* シークバー (Reactステート駆動) */}
+      {/* シークバー */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
         <div className="flex justify-between text-[11px] font-mono text-slate-400">
           <span>{formatTime(currentTime)}</span>
@@ -726,7 +742,7 @@ export const PreviewPlayer: React.FC<Props> = ({
               step="0.05"
               value={masterVol}
               onChange={(e) => setMasterVol(parseFloat(e.target.value))}
-              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
             />
           </div>
         </div>
