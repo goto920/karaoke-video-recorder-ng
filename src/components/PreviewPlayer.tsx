@@ -111,7 +111,6 @@ export const PreviewPlayer: React.FC<Props> = ({
     const vocalSec = vocalData && vocalData.length > 0 ? vocalData.length / audioCtx.sampleRate : 0;
     const bgmSec = bgmBuffer ? bgmBuffer.duration : 0;
     const maxDur = Math.max(vocalSec, bgmSec, 0.1);
-//    console.log('[SeekDebug] Init Preview duration:', maxDur);
     setDuration(maxDur);
 
     if (videoBlob) {
@@ -122,7 +121,6 @@ export const PreviewPlayer: React.FC<Props> = ({
         videoRef.current.muted = true;
         videoRef.current.onloadedmetadata = () => {
           if (videoRef.current?.duration) {
-//            console.log('[SeekDebug] Video metadata duration:', videoRef.current.duration);
             setDuration((prev) => Math.max(prev, videoRef.current?.duration || 0));
           }
         };
@@ -138,10 +136,7 @@ export const PreviewPlayer: React.FC<Props> = ({
     return () => {
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       stopAudio();
-      if (animFrameRef.current) {
-//        console.log('[SeekDebug] Cleanup cancelAnimationFrame:', animFrameRef.current);
-        cancelAnimationFrame(animFrameRef.current);
-      }
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
   }, [videoBlob, vocalData, bgmBuffer, audioCtx]);
 
@@ -250,14 +245,13 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const updateProgress = () => {
+    if (!isPlaying) return;
     const elapsed = audioCtx.currentTime - playbackStartTimeRef.current;
     const cur = startOffsetRef.current + elapsed;
-//    console.log('[SeekDebug] updateProgress fired -> isPlaying:', isPlaying, 'elapsed:', elapsed.toFixed(2), 'cur:', cur.toFixed(2), 'duration:', duration);
 
     setCurrentTime(cur);
 
     if (cur >= duration && duration > 0) {
-//      console.log('[SeekDebug] Reached end of duration, pausing.');
       pauseAll();
       setCurrentTime(0);
       startOffsetRef.current = 0;
@@ -267,7 +261,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const stopAudio = () => {
-//    console.log('[SeekDebug] stopAudio called');
     try {
       bgmSourceRef.current?.stop();
       vocalSourceRef.current?.stop();
@@ -277,7 +270,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const playAll = (fromOffset = 0) => {
-//    console.log('[SeekDebug] playAll called, fromOffset:', fromOffset);
     stopAudio();
     if (audioCtx.state === 'suspended') {
       audioCtx.resume();
@@ -453,26 +445,19 @@ export const PreviewPlayer: React.FC<Props> = ({
     }
 
     setIsPlaying(true);
-    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     animFrameRef.current = requestAnimationFrame(updateProgress);
-//    console.log('[SeekDebug] playAll finished, requested animation frame:', animFrameRef.current);
   };
 
   const pauseAll = () => {
-//    console.log('[SeekDebug] pauseAll called, cancelAnimationFrame ID:', animFrameRef.current);
     stopAudio();
     if (videoRef.current) {
       videoRef.current.pause();
     }
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     setIsPlaying(false);
   };
 
   const togglePlay = () => {
-//    console.log('[SeekDebug] togglePlay clicked, current isPlaying:', isPlaying);
     if (isPlaying) {
       pauseAll();
     } else {
@@ -481,7 +466,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const handleRewind = () => {
-//    console.log('[SeekDebug] handleRewind clicked');
     pauseAll();
     setCurrentTime(0);
     startOffsetRef.current = 0;
@@ -489,7 +473,6 @@ export const PreviewPlayer: React.FC<Props> = ({
   };
 
   const handleSeek = (newTime: number) => {
-//    console.log('[SeekDebug] handleSeek to:', newTime);
     setCurrentTime(newTime);
     startOffsetRef.current = newTime;
     if (videoRef.current) videoRef.current.currentTime = newTime;
@@ -521,9 +504,10 @@ export const PreviewPlayer: React.FC<Props> = ({
 
   return (
     <div className="w-full flex flex-col gap-4">
+      {/* ★ 16:9 厳格固定のコンパクトプレビューコンテナ */}
       <div
         ref={videoContainerRef}
-        className="relative aspect-video bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center group"
+        className="relative w-full max-w-lg mx-auto aspect-video max-h-[40vh] bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center group"
       >
         {videoBlob ? (
           <video

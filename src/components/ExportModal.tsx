@@ -25,6 +25,7 @@ interface Props {
 export const ExportModal: React.FC<Props> = ({
   isOpen,
   onClose,
+  lang,
   videoBlob,
   bgmBuffer,
   vocalData,
@@ -37,11 +38,10 @@ export const ExportModal: React.FC<Props> = ({
   const [progressMsg, setProgressMsg] = useState('');
   const [progressPct, setProgressPct] = useState(0);
 
-  // A) 完成ミックス版の書き出し
   const handleExportMaster = async () => {
     setIsProcessing(true);
     setProgressPct(10);
-    setProgressMsg('音声をスタジオクオリティでミックスダウン中...');
+    setProgressMsg(lang === 'ja' ? '音声をスタジオクオリティでミックスダウン中...' : 'Mixing audio to studio quality...');
 
     try {
       const masterAudioBuffer = await renderMasterMix({
@@ -50,31 +50,35 @@ export const ExportModal: React.FC<Props> = ({
         bgmBuffer,
         sampleRate,
       });
-      setProgressPct(50);
+      setProgressPct(40);
 
       const timestamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 
       if (videoBlob) {
-        // 動画モード: 映像と合体 (MP4 / WebM)
-        setProgressMsg('映像とミックス音声を合体（多重化）中...');
+        setProgressMsg(lang === 'ja' ? '映像と音声を合体中...' : 'Merging video and audio...');
+        
+        const fakeProgress = setInterval(() => {
+          setProgressPct((prev) => (prev < 95 ? prev + 1 : prev));
+        }, 500);
+
         const mergedVideo = await mergeVideoAndAudio(
           videoBlob,
           masterAudioBuffer,
-          (pct: number) => {
-            setProgressPct(50 + Math.round(pct * 0.45));
+          (_pct: number, msg: string) => {
+            setProgressMsg(msg);
           }
         );
+
+        clearInterval(fakeProgress);
         setProgressPct(100);
-        setProgressMsg('ダウンロードを開始します！');
+        setProgressMsg(lang === 'ja' ? 'ダウンロードを開始します！' : 'Starting download!');
 
         const ext = mergedVideo.type.includes('mp4') ? 'mp4' : 'webm';
         downloadFile(mergedVideo, `karaoke_mix_${timestamp}.${ext}`);
       } else {
-        // 音声のみモード: 高品質 MP3 (192kbps) で書き出し！
-        setProgressMsg('高品質 MP3 にエンコード中...');
-        const mp3Blob = audioBufferToMp3Blob(masterAudioBuffer, 192);
         setProgressPct(100);
-        setProgressMsg('ダウンロードを開始します！');
+        setProgressMsg(lang === 'ja' ? 'ダウンロードを開始します！' : 'Starting download!');
+        const mp3Blob = audioBufferToMp3Blob(masterAudioBuffer, 192);
         downloadFile(mp3Blob, `karaoke_mix_${timestamp}.mp3`);
       }
 
@@ -89,11 +93,10 @@ export const ExportModal: React.FC<Props> = ({
     }
   };
 
-  // C) 個別トラック (STEM) 書き出し
   const handleExportStems = async () => {
     setIsProcessing(true);
     setProgressPct(20);
-    setProgressMsg('無加工ボーカル（補正済み）を生成中...');
+    setProgressMsg(lang === 'ja' ? '無加工ボーカル（補正済み）を生成中...' : 'Generating dry vocal...');
 
     try {
       const timestamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
@@ -102,7 +105,6 @@ export const ExportModal: React.FC<Props> = ({
         bgmBuffer ? bgmBuffer.duration : 0
       );
 
-      // 1. 無加工ドライボーカル (WAV / タイミング補正済み)
       const dryVocalBuffer = await renderDryVocalStem(
         vocalData,
         sampleRate,
@@ -113,23 +115,21 @@ export const ExportModal: React.FC<Props> = ({
       const vocalWav = audioBufferToWavBlob(dryVocalBuffer);
       downloadFile(vocalWav, `stem_vocal_dry_${timestamp}.wav`);
 
-      // 2. 伴奏 (WAV)
       if (bgmBuffer) {
-        setProgressMsg('伴奏トラックを保存中...');
+        setProgressMsg(lang === 'ja' ? '伴奏を保存中...' : 'Saving backing track...');
         const bgmWav = audioBufferToWavBlob(bgmBuffer);
         downloadFile(bgmWav, `stem_backing_track_${timestamp}.wav`);
       }
       setProgressPct(80);
 
-      // 3. 動画トラック
       if (videoBlob) {
-        setProgressMsg('動画ファイルを保存中...');
+        setProgressMsg(lang === 'ja' ? '動画を保存中...' : 'Saving video...');
         const ext = videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
         downloadFile(videoBlob, `stem_video_${timestamp}.${ext}`);
       }
 
       setProgressPct(100);
-      setProgressMsg('全トラックの保存が完了しました！');
+      setProgressMsg(lang === 'ja' ? '全トラックの保存が完了しました！' : 'All tracks saved!');
 
       setTimeout(() => {
         setIsProcessing(false);
@@ -148,7 +148,7 @@ export const ExportModal: React.FC<Props> = ({
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-indigo-400 font-bold text-base">
             <Download className="w-5 h-5" />
-            <span>書き出し形式の選択</span>
+            <span>Export</span>
           </div>
           {!isProcessing && (
             <button
@@ -167,20 +167,18 @@ export const ExportModal: React.FC<Props> = ({
             ) : (
               <Loader2 className="w-12 h-12 text-indigo-400 animate-spin" />
             )}
-            <div className="space-y-1 w-full max-w-xs">
-              <p className="text-sm font-bold text-white">{progressMsg}</p>
+            <div className="space-y-2 w-full max-w-xs">
+              <p className="text-xs font-bold text-white leading-relaxed">{progressMsg}</p>
               <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-800">
                 <div
-                  className="bg-indigo-600 h-full rounded-full transition-all duration-200"
+                  className="bg-indigo-600 h-full rounded-full transition-all duration-300"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
-              <span className="text-[11px] font-mono text-slate-400">{progressPct}%</span>
             </div>
           </div>
         ) : (
           <div className="space-y-3">
-            {/* A: 完成ミックス版 */}
             <button
               onClick={handleExportMaster}
               className="w-full text-left bg-indigo-600/10 hover:bg-indigo-600/20 border border-indigo-500/30 hover:border-indigo-500/60 p-4 rounded-xl transition cursor-pointer space-y-1.5 group active:scale-[0.98]"
@@ -188,20 +186,16 @@ export const ExportModal: React.FC<Props> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-indigo-300 font-bold text-sm">
                   <Disc className="w-4 h-4 text-indigo-400 group-hover:rotate-45 transition-transform" />
-                  <span>A) 完成ミックス版（おすすめ）</span>
+                  <span>A) {lang === 'ja' ? '完成ミックス版' : 'Master Mix'}</span>
                 </div>
-                <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full font-semibold">
-                  {videoBlob ? '動画' : 'MP3 (192k)'}
-                </span>
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
+              <p className="text-[11px] text-slate-400">
                 {videoBlob
-                  ? '調整したエフェクトと歌声が綺麗に合体した完成動画を出力します。そのままSNSやシェアに最適です。'
-                  : '全エフェクトが適用された高音質マスター音声を誰でもどこでも開ける軽量な MP3 形式で出力します。'}
+                  ? (lang === 'ja' ? '映像とエフェクト済み音声を合体した完成動画を出力します。' : 'Output complete video with effects.')
+                  : (lang === 'ja' ? 'エフェクト済みマスター音声を MP3 で出力します。' : 'Output mastered MP3 audio.')}
               </p>
             </button>
 
-            {/* C: 個別トラック (STEM) */}
             <button
               onClick={handleExportStems}
               className="w-full text-left bg-slate-950/60 hover:bg-slate-800/60 border border-slate-800 hover:border-slate-700 p-4 rounded-xl transition cursor-pointer space-y-1.5 group active:scale-[0.98]"
@@ -209,16 +203,11 @@ export const ExportModal: React.FC<Props> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-slate-200 font-bold text-sm">
                   <Layers className="w-4 h-4 text-slate-400 group-hover:scale-110 transition-transform" />
-                  <span>C) 個別トラック書き出し（DAW用）</span>
+                  <span>C) {lang === 'ja' ? '個別トラック書き出し' : 'Export Stems'}</span>
                 </div>
-                <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full font-semibold">
-                  {videoBlob ? '3ファイル' : '2ファイル (WAV)'}
-                </span>
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {videoBlob
-                  ? '「カメラ動画」「伴奏WAV」「無加工ボーカルWAV」を個別に保存します。ボーカルはタイミング補正済みのため、DAWに貼るだけで合います。'
-                  : '「伴奏WAV」と「無加工ボーカルWAV（補正済み）」を劣化ゼロで個別に保存します。ご自身のDAWでミックスしたい方向けです。'}
+              <p className="text-[11px] text-slate-400">
+                {lang === 'ja' ? '伴奏、ボーカル(無加工)、動画を個別に保存。' : 'Export individual tracks for DAW.'}
               </p>
             </button>
           </div>

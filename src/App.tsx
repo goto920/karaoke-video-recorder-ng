@@ -11,7 +11,6 @@ import {
   Mic,
   Video,
   Volume2,
-  Headphones,
   Globe,
   Music,
   Square,
@@ -19,11 +18,11 @@ import {
   Settings2,
   RotateCw,
   HelpCircle,
-  Smartphone,
 } from 'lucide-react';
 
 type AppState = 'IDLE' | 'COUNTDOWN' | 'RECORDING' | 'PREVIEW';
 type RecordMode = 'video' | 'audio';
+type CameraFacing = 'user' | 'environment';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(getInitialLanguage);
@@ -36,23 +35,20 @@ export default function App() {
   const [countdown, setCountdown] = useState(3);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
-  // 録画中・再生中のプログレス管理
-  const [recCurrentTime, setRecCurrentTime] = useState(0);
-  const [recDuration, setRecDuration] = useState(0);
-  const recAnimFrameRef = useRef<number | null>(null);
-  const recPlaybackStartRef = useRef<number>(0);
+  // 録画中の経過時間
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const recTimerRef = useRef<number | null>(null);
 
   // デバイス一覧
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
-  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState<string>('');
-  const [selectedCamId, setSelectedCamId] = useState<string>('');
+  const [selectedFacing, setSelectedFacing] = useState<CameraFacing>('user');
 
   // マイク & VU
   const [vuDb, setVuDb] = useState(-60);
   const [isClipped, setIsClipped] = useState(false);
-  const [monitorEnabled, setMonitorEnabled] = useState(false);
-  const [monitorVolume, setMonitorVolume] = useState(0.5);
+  const [monitorEnabled] = useState(false);
+  const [monitorVolume] = useState(0.5);
 
   // 音源（BGM）
   const [bgmName, setBgmName] = useState<string>('');
@@ -108,15 +104,22 @@ export default function App() {
   const refreshDevices = async () => {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const mics = devices.filter((d) => d.kind === 'audioinput');
-    const cams = devices.filter((d) => d.kind === 'videoinput');
     setAudioDevices(mics);
-    setVideoDevices(cams);
   };
 
   const startDevices = async () => {
     try {
+      if (videoStreamRef.current) {
+        videoStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
       const combinedStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: selectedFacing,
+          aspectRatio: { ideal: 16 / 9 },
+        },
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -124,13 +127,10 @@ export default function App() {
         },
       });
 
-      const videoTrack = combinedStream.getVideoTracks()[0];
       const audioTrack = combinedStream.getAudioTracks()[0];
-
-      setSelectedCamId(videoTrack.getSettings().deviceId || '');
       setSelectedMicId(audioTrack.getSettings().deviceId || '');
 
-      const videoStream = new MediaStream([videoTrack]);
+      const videoStream = new MediaStream(combinedStream.getVideoTracks());
       videoStreamRef.current = videoStream;
       if (videoRef.current && recordMode === 'video') {
         videoRef.current.srcObject = videoStream;
@@ -211,22 +211,31 @@ export default function App() {
     }
   };
 
-  const handleCameraChange = async (deviceId: string) => {
-    setSelectedCamId(deviceId);
+  const handleFacingChange = async (facing: CameraFacing) => {
+    setSelectedFacing(facing);
     try {
+      if (videoStreamRef.current) {
+        videoStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
       const newCamStream = await navigator.mediaDevices.getUserMedia({
-        video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: {
+          facingMode: { exact: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          aspectRatio: { ideal: 16 / 9 },
+        },
         audio: false,
       });
 
-      videoStreamRef.current?.getTracks().forEach((t) => t.stop());
       videoStreamRef.current = newCamStream;
       if (videoRef.current && recordMode === 'video') {
         videoRef.current.srcObject = newCamStream;
         await videoRef.current.play().catch(() => {});
       }
     } catch (err) {
-      console.error('Failed to change camera:', err);
+      console.error('Failed to change camera facing:', err);
+      alert('カメラの切り替えに失敗しました（背面カメラが非搭載の可能性があります）。');
     }
   };
 
@@ -239,7 +248,6 @@ export default function App() {
       const decoded = await audioCtxRef.current.decodeAudioData(arrayBuffer);
       bgmBufferRef.current = decoded;
       setBgmName(file.name);
-      setRecDuration(decoded.duration); // ★伴奏の長さをセット
     } catch (err) {
       console.error(err);
       alert('音声ファイルのデコードに失敗しました。対応形式: MP3, WAV, AAC, MP4');
@@ -262,28 +270,20 @@ export default function App() {
     }, 1000);
   };
 
-  // 録音中のシークバー進行ループ
-  const updateRecProgress = () => {
-    if (!audioCtxRef.current) return;
-    const elapsed = audioCtxRef.current.currentTime - recPlaybackStartRef.current;
-    setRecCurrentTime(elapsed);
-
-    if (bgmBufferRef.current && elapsed >= bgmBufferRef.current.duration) {
-      stopRecording(); // 曲が終わったら自動停止
-    } else {
-      recAnimFrameRef.current = requestAnimationFrame(updateRecProgress);
-    }
-  };
-
   const startRecording = () => {
     if (!audioCtxRef.current || !workletNodeRef.current) return;
     const ctx = audioCtxRef.current;
     if (ctx.state === 'suspended') ctx.resume();
 
     setAppState('RECORDING');
-    setRecCurrentTime(0);
+    setRecordingSeconds(0);
     recordedChunksRef.current = [];
     videoBlobsRef.current = [];
+
+    if (recTimerRef.current) clearInterval(recTimerRef.current);
+    recTimerRef.current = window.setInterval(() => {
+      setRecordingSeconds((prev) => prev + 1);
+    }, 1000);
 
     if (recordMode === 'video' && videoStreamRef.current) {
       const recorder = createSafeMediaRecorder(videoStreamRef.current);
@@ -311,17 +311,12 @@ export default function App() {
       bgmSource.start();
       bgmSourceRef.current = bgmSource;
     }
-
-      // 録音中のシークバー連動開始 (オケ有無に関わらず)
-      recPlaybackStartRef.current = ctx.currentTime;
-      if (recAnimFrameRef.current) cancelAnimationFrame(recAnimFrameRef.current);
-      recAnimFrameRef.current = requestAnimationFrame(updateRecProgress);
   };
 
   const stopRecording = () => {
-    if (recAnimFrameRef.current) {
-      cancelAnimationFrame(recAnimFrameRef.current);
-      recAnimFrameRef.current = null;
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
     }
 
     try {
@@ -355,20 +350,19 @@ export default function App() {
   };
 
   const handleResetToIdle = () => {
-    if (recAnimFrameRef.current) cancelAnimationFrame(recAnimFrameRef.current);
+    if (recTimerRef.current) clearInterval(recTimerRef.current);
     setRecordedVideoBlob(null);
     setRecordedVocal(null);
     videoBlobsRef.current = [];
     recordedChunksRef.current = [];
-    setRecCurrentTime(0);
+    setRecordingSeconds(0);
     setAppState('IDLE');
   };
 
   const formatRecTime = (sec: number) => {
-    if (isNaN(sec) || sec < 0) sec = 0;
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
   if (!support) return null;
@@ -385,31 +379,21 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 flex flex-col items-center">
-      <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex-col items-center justify-center p-6 text-center gap-4 hidden portrait:flex">
-        <div className="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 animate-bounce">
-          <Smartphone className="w-8 h-8 rotate-90" />
-        </div>
-        <div className="space-y-2 max-w-xs">
-          <h2 className="text-base font-bold text-white">{t.rotateDeviceTitle}</h2>
-          <p className="text-xs text-slate-400 leading-relaxed">{t.rotateDeviceDesc}</p>
-        </div>
-      </div>
-
-      <header className="w-full max-w-2xl flex items-center justify-between py-4 border-b border-slate-800 mb-6">
-        <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-2 md:p-4 flex flex-col items-center">
+      <header className="w-full max-w-2xl flex items-center justify-between py-2 border-b border-slate-800 mb-3">
+        <h1 className="text-lg font-bold tracking-tight flex items-center gap-2">
           <span>🎤</span> {t.appTitle}
         </h1>
 
         <div className="flex items-center gap-2">
-          <span className="text-xs bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2.5 py-1 rounded-full font-medium hidden sm:inline-block">
+          <span className="text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full font-medium hidden sm:inline-block">
             {t.compatOk}
           </span>
 
           <button
             onClick={() => setIsHelpOpen(true)}
             title="使い方・推奨環境"
-            className="p-1.5 text-slate-400 hover:text-indigo-300 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer"
+            className="p-1 text-slate-400 hover:text-indigo-300 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer"
           >
             <HelpCircle className="w-4 h-4 text-indigo-400" />
           </button>
@@ -417,29 +401,25 @@ export default function App() {
           <button
             onClick={() => window.location.reload()}
             title={t.reloadTooltip}
-            className="p-1.5 text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer"
+            className="p-1 text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer"
           >
-            <RotateCw className="w-4 h-4" />
+            <RotateCw className="w-3.5 h-3.5" />
           </button>
 
-          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-xs">
-            <Globe className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-1" />
+          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+            <Globe className="w-3 h-3 text-slate-400 ml-1 mr-0.5" />
             <button
               onClick={() => handleLanguageChange('ja')}
-              className={`px-2 py-1 rounded-md font-medium transition cursor-pointer ${
-                lang === 'ja'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
+                lang === 'ja' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               日本語
             </button>
             <button
               onClick={() => handleLanguageChange('en')}
-              className={`px-2 py-1 rounded-md font-medium transition cursor-pointer ${
-                lang === 'en'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
+                lang === 'en' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               EN
@@ -448,15 +428,13 @@ export default function App() {
         </div>
       </header>
 
-      <main className="w-full max-w-2xl flex flex-col gap-5">
+      <main className="w-full max-w-2xl flex flex-col gap-3">
         {appState === 'IDLE' && (
           <div className="flex bg-slate-900 border border-slate-800 p-1 rounded-xl self-center w-full sm:w-auto text-xs font-semibold">
             <button
               onClick={() => setRecordMode('video')}
-              className={`flex-1 sm:flex-none px-5 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${
-                recordMode === 'video'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`flex-1 sm:flex-none px-4 py-1.5 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                recordMode === 'video' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Video className="w-3.5 h-3.5" />
@@ -464,10 +442,8 @@ export default function App() {
             </button>
             <button
               onClick={() => setRecordMode('audio')}
-              className={`flex-1 sm:flex-none px-5 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${
-                recordMode === 'audio'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`flex-1 sm:flex-none px-4 py-1.5 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${
+                recordMode === 'audio' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Mic className="w-3.5 h-3.5" />
@@ -489,36 +465,40 @@ export default function App() {
           />
         ) : (
           <>
-            <div className="relative aspect-video bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center">
+            {/* ★ 16:9 の横長比率を絶対に死守するコンパクトなコンテナ (style={{ aspectRatio: '16/9', maxHeight: '36vh' }}) */}
+            <div
+              className="relative w-full max-w-lg mx-auto bg-black rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center"
+              style={{ aspectRatio: '16/9', maxHeight: '36vh' }}
+            >
               {recordMode === 'video' ? (
                 <video
                   ref={videoRef}
                   autoPlay
                   playsInline
                   muted
-                  className="w-full h-full object-contain bg-black -scale-x-100"
+                  className={`w-full h-full object-contain bg-black ${selectedFacing === 'user' ? '-scale-x-100' : ''}`}
                 />
               ) : (
-                <div className="flex flex-col items-center justify-center gap-3 text-center p-6">
-                  <div className="w-20 h-20 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-indigo-400">
-                    <Mic className="w-10 h-10" />
+                <div className="flex flex-col items-center justify-center gap-2 text-center p-4">
+                  <div className="w-14 h-14 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-indigo-400">
+                    <Mic className="w-7 h-7" />
                   </div>
-                  <p className="text-sm font-semibold text-slate-300">{t.audioOnlyActive}</p>
+                  <p className="text-xs font-semibold text-slate-300">{t.audioOnlyActive}</p>
                 </div>
               )}
 
               {!isReady && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/80 backdrop-blur-sm gap-4 p-6 text-center">
-                  <div className="flex gap-4 text-slate-400">
-                    <Video className="w-8 h-8 animate-pulse" />
-                    <Mic className="w-8 h-8 animate-pulse" />
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/90 backdrop-blur-sm gap-3 p-4 text-center">
+                  <div className="flex gap-3 text-slate-400">
+                    <Video className="w-6 h-6 animate-pulse" />
+                    <Mic className="w-6 h-6 animate-pulse" />
                   </div>
-                  <p className="text-sm text-slate-300 max-w-xs leading-relaxed">
+                  <p className="text-xs text-slate-300 max-w-xs leading-relaxed">
                     {t.cameraPreviewDesc}
                   </p>
                   <button
                     onClick={startDevices}
-                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-2.5 rounded-xl transition shadow-lg shadow-indigo-500/20 active:scale-95 cursor-pointer"
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-5 py-2 rounded-xl transition shadow-lg shadow-indigo-500/20 active:scale-95 cursor-pointer text-xs"
                   >
                     {t.btnStartDevices}
                   </button>
@@ -527,80 +507,61 @@ export default function App() {
 
               {appState === 'COUNTDOWN' && (
                 <div className="absolute inset-0 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
-                  <span className="text-8xl font-black text-indigo-400 animate-ping font-mono">
+                  <span className="text-6xl font-black text-indigo-400 animate-ping font-mono">
                     {countdown}
                   </span>
                 </div>
               )}
 
+              {isReady && (
+                <div className="absolute bottom-3 right-3 z-20">
+                  {appState === 'IDLE' ? (
+                    <button
+                      onClick={handleStartCountdown}
+                      className="bg-red-600 hover:bg-red-500 text-white font-bold px-5 py-2 rounded-xl transition shadow-xl shadow-red-600/40 active:scale-95 cursor-pointer flex items-center gap-2 text-xs backdrop-blur-md bg-opacity-90"
+                    >
+                      <CircleDot className="w-4 h-4" />
+                      <span>{t.btnRecordStart}</span>
+                    </button>
+                  ) : appState === 'RECORDING' ? (
+                    <button
+                      onClick={stopRecording}
+                      className="bg-slate-900 hover:bg-slate-800 text-red-400 font-bold px-5 py-2 rounded-xl transition border border-red-500/60 shadow-xl active:scale-95 cursor-pointer flex items-center gap-2 text-xs backdrop-blur-md bg-opacity-90 animate-pulse"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>{t.btnRecordStop} ({formatRecTime(recordingSeconds)})</span>
+                    </button>
+                  ) : null}
+                </div>
+              )}
+
               {appState === 'RECORDING' && (
-                <div className="absolute top-4 left-4 flex items-center gap-2 bg-red-600/90 text-white text-xs px-3 py-1.5 rounded-full font-bold shadow-lg animate-pulse font-mono">
-                  <CircleDot className="w-4 h-4" />
+                <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-red-600/95 text-white text-[11px] px-2.5 py-1 rounded-full font-bold shadow-lg font-mono">
+                  <CircleDot className="w-3 h-3 animate-ping" />
                   <span>{recordMode === 'video' ? t.recordingBadge : t.recordingBadgeAudio}</span>
-                  <span>{formatRecTime(recCurrentTime)} / {formatRecTime(recDuration)}</span>
+                  <span className="bg-black/30 px-1 py-0.5 rounded">{formatRecTime(recordingSeconds)}</span>
                 </div>
               )}
             </div>
 
-            {/* ★録画中（伴奏再生中）のリアルタイムシークバー */}
-            {bgmBufferRef.current && (
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
-                <div className="flex justify-between text-[11px] font-mono text-slate-400">
-                  <span>{formatRecTime(recCurrentTime)}</span>
-                  <span>{formatRecTime(recDuration)}</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max={recDuration || 100}
-                  step="0.1"
-                  value={recCurrentTime}
-                  disabled
-                  className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none accent-indigo-500 opacity-80"
-                />
-              </div>
-            )}
-
             {isReady && (
-              <div className="space-y-4">
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
-                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-                    <label className="flex items-center gap-2.5 text-xs text-slate-300 bg-slate-800/80 hover:bg-slate-800 px-3.5 py-2.5 rounded-lg border border-slate-700 cursor-pointer w-full sm:w-auto transition">
-                      <Music className="w-4 h-4 text-indigo-400 shrink-0" />
-                      <span className="truncate max-w-[200px]">
-                        {bgmName ? bgmName : t.selectBgm}
-                      </span>
-                      <input
-                        type="file"
-                        accept="audio/*,.wav,.mp3,.aac,.m4a,.opus,.webm,video/*,.mp4"
-                        onChange={handleBgmFileChange}
-                        className="hidden"
-                      />
-                    </label>
-
-                    {appState === 'IDLE' ? (
-                      <button
-                        onClick={handleStartCountdown}
-                        className="w-full sm:w-auto bg-red-600 hover:bg-red-500 text-white font-bold px-6 py-2.5 rounded-xl transition shadow-lg shadow-red-600/20 active:scale-95 cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        <CircleDot className="w-4 h-4" />
-                        <span>{t.btnRecordStart}</span>
-                      </button>
-                    ) : appState === 'RECORDING' ? (
-                      <button
-                        onClick={stopRecording}
-                        className="w-full sm:w-auto bg-slate-800 hover:bg-slate-700 text-white font-bold px-6 py-2.5 rounded-xl transition border border-red-500/50 shadow-lg active:scale-95 cursor-pointer flex items-center justify-center gap-2 text-red-400"
-                      >
-                        <Square className="w-4 h-4 fill-current" />
-                        <span>{t.btnRecordStop}</span>
-                      </button>
-                    ) : null}
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <label className="flex items-center gap-2 text-slate-300 bg-slate-800/80 hover:bg-slate-800 px-3 py-2 rounded-lg border border-slate-700 cursor-pointer transition">
+                    <Music className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span className="truncate">{bgmName ? bgmName : t.selectBgm}</span>
+                    <input
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.aac,.m4a,.opus,.webm,video/*,.mp4"
+                      onChange={handleBgmFileChange}
+                      className="hidden"
+                    />
+                  </label>
 
                   {bgmBufferRef.current && (
-                    <div className="pt-2 border-t border-slate-800/60 space-y-1">
-                      <div className="flex justify-between text-xs text-slate-400">
-                        <span>カラオケ伴奏の音量（イヤホン）</span>
+                    <div className="space-y-1 pt-1">
+                      <div className="flex justify-between text-[11px] text-slate-400">
+                        <span>カラオケ伴奏音量</span>
                         <span className="font-mono text-indigo-400">{Math.round(bgmVol * 100)}%</span>
                       </div>
                       <input
@@ -610,144 +571,63 @@ export default function App() {
                         step="0.05"
                         value={bgmVol}
                         onChange={(e) => setBgmVol(parseFloat(e.target.value))}
-                        className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                        className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                    <Settings2 className="w-4 h-4 text-indigo-400" />
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-300 text-[11px]">
+                    <Settings2 className="w-3.5 h-3.5 text-indigo-400" />
                     <span>{t.deviceSelectTitle}</span>
                   </div>
-
-                  <div className={`grid gap-3 text-xs ${recordMode === 'video' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-                    <div className="space-y-1">
-                      <label className="text-slate-400 flex items-center gap-1">
-                        <Mic className="w-3.5 h-3.5 text-indigo-400" />
-                        <span>{t.micSelect}</span>
-                      </label>
-                      <select
-                        value={selectedMicId}
-                        onChange={(e) => handleMicChange(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 outline-none focus:border-indigo-500 transition cursor-pointer"
-                      >
-                        {audioDevices.map((d, i) => (
-                          <option key={d.deviceId || i} value={d.deviceId}>
-                            {d.label || `マイク ${i + 1}`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <select
+                      value={selectedMicId}
+                      onChange={(e) => handleMicChange(e.target.value)}
+                      className="bg-slate-950 border border-slate-800 rounded p-1.5 text-slate-200 outline-none text-[11px] truncate cursor-pointer"
+                    >
+                      {audioDevices.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `マイク ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
 
                     {recordMode === 'video' && (
-                      <div className="space-y-1">
-                        <label className="text-slate-400 flex items-center gap-1">
-                          <Video className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>{t.cameraSelect}</span>
-                        </label>
-                        <select
-                          value={selectedCamId}
-                          onChange={(e) => handleCameraChange(e.target.value)}
-                          className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 outline-none focus:border-indigo-500 transition cursor-pointer"
-                        >
-                          {videoDevices.map((d, i) => (
-                            <option key={d.deviceId || i} value={d.deviceId}>
-                              {d.label || `カメラ ${i + 1}`}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      <select
+                        value={selectedFacing}
+                        onChange={(e) => handleFacingChange(e.target.value as CameraFacing)}
+                        className="bg-slate-950 border border-slate-800 rounded p-1.5 text-slate-200 outline-none text-[11px] truncate cursor-pointer"
+                      >
+                        <option value="user">フロント (イン)</option>
+                        <option value="environment">バック (アウト)</option>
+                      </select>
                     )}
                   </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2 sm:col-span-2">
+                  <div className="flex items-center justify-between text-[11px]">
                     <div className="flex items-center gap-1.5 text-slate-300 font-medium">
-                      <Volume2 className="w-4 h-4 text-indigo-400" />
+                      <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
                       <span>{t.micLevelTitle}</span>
                     </div>
-
-                    <div className="flex items-center gap-3 font-mono">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider transition-all duration-150 ${
-                          isClipped
-                            ? 'bg-red-500 text-white animate-pulse shadow-lg shadow-red-500/50'
-                            : 'bg-slate-800 text-slate-500'
-                        }`}
-                      >
+                    <div className="flex items-center gap-2 font-mono">
+                      <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${isClipped ? 'bg-red-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
                         {t.clipLabel}
                       </span>
-                      <span className={`w-16 text-right font-bold ${safeDb >= -6 ? 'text-red-400' : safeDb >= -18 ? 'text-emerald-400' : 'text-slate-400'}`}>
-                        {safeDb <= -50 ? '-∞ dB' : `${safeDb.toFixed(1)} dB`}
-                      </span>
+                      <span className="text-slate-400">{safeDb <= -50 ? '-∞ dB' : `${safeDb.toFixed(1)} dB`}</span>
                     </div>
                   </div>
 
-                  <div className="relative pt-1 pb-4">
-                    <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
-                      <div
-                        className={`h-full rounded-full transition-all duration-100 ease-out ${
-                          isClipped || safeDb >= -3
-                            ? 'bg-red-500'
-                            : safeDb >= -18
-                            ? 'bg-emerald-400'
-                            : 'bg-slate-600'
-                        }`}
-                        style={{ width: `${meterPercent}%` }}
-                      />
-                    </div>
-                    <div className="absolute top-4 left-[75%] -translate-x-1/2 flex flex-col items-center">
-                      <div className="w-0.5 h-1.5 bg-emerald-500" />
-                      <span className="text-[10px] font-mono text-emerald-400 font-bold whitespace-nowrap">
-                        {t.targetMarker}
-                      </span>
-                    </div>
-                    <div className="absolute top-4 left-0 text-[9px] font-mono text-slate-500">-48</div>
-                    <div className="absolute top-4 left-[50%] -translate-x-1/2 text-[9px] font-mono text-slate-500">-24</div>
-                    <div className="absolute top-4 right-0 text-[9px] font-mono text-slate-500">0dB</div>
+                  <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden p-0.5 border border-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-75 ${isClipped || safeDb >= -3 ? 'bg-red-500' : safeDb >= -18 ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                      style={{ width: `${meterPercent}%` }}
+                    />
                   </div>
-                </div>
-
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Headphones className="w-4 h-4 text-indigo-400" />
-                      <span className="text-sm font-medium">{t.monitorTitle}</span>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={monitorEnabled}
-                        onChange={(e) => setMonitorEnabled(e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-                    </label>
-                  </div>
-
-                  {monitorEnabled && (
-                    <div className="space-y-2 pt-2 border-t border-slate-800/60">
-                      <div className="flex justify-between text-xs text-slate-400">
-                        <span>{t.monitorVol}</span>
-                        <span className="font-mono">{Math.round(monitorVolume * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.05"
-                        value={monitorVolume}
-                        onChange={(e) => setMonitorVolume(parseFloat(e.target.value))}
-                        className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                      />
-                      <p className="text-[11px] text-amber-400/80">
-                        {t.monitorWarn}
-                      </p>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -755,7 +635,7 @@ export default function App() {
         )}
       </main>
 
-      <footer className="w-full max-w-2xl text-center py-6 text-[10px] text-slate-600 font-mono">
+      <footer className="w-full max-w-2xl text-center py-2 text-[10px] text-slate-600 font-mono">
         Build: {__BUILD_DATE__}
       </footer>
 

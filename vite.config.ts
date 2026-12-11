@@ -47,7 +47,7 @@ export default defineConfig({
         theme_color: '#020617',
         background_color: '#020617',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'landscape', // 固定しない
         start_url: './', // ★必須: サブディレクトリ対応
         scope: './',     // ★必須: サブディレクトリ対応
         icons: [
