@@ -379,7 +379,8 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-2 md:p-4 flex flex-col items-center">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-2 md:p-4 flex flex-col items-center overflow-y-auto pb-8">
+      <div className="w-full max-w-2xl p-4 md:p-6 flex flex-col items-center gap-5">
       <header className="w-full max-w-2xl flex items-center justify-between py-2 border-b border-slate-800 mb-3">
         <h1 className="text-lg font-bold tracking-tight flex items-center gap-2">
           <span>🎤</span> {t.appTitle}
@@ -642,5 +643,6 @@ export default function App() {
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} lang={lang} />
       <ReloadPrompt lang={lang} />
     </div>
+   </div>
   );
 }
