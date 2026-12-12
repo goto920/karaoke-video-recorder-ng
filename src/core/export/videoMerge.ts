@@ -9,8 +9,6 @@ async function getFFmpeg(): Promise<FFmpeg> {
   }
 
   ffmpeg = new FFmpeg();
-
-  // 未使用変数エラーを避けるため引数なしにする
   ffmpeg.on('log', () => {});
 
   const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
@@ -25,7 +23,8 @@ async function getFFmpeg(): Promise<FFmpeg> {
 export async function mergeVideoAndAudio(
   videoBlob: Blob,
   audioBuffer: AudioBuffer,
-  onProgress?: (progressPct: number, msg: string) => void
+  onProgress?: (progressPct: number, msg: string) => void,
+  videoOffsetMs = 0 // ★ 映像リップシンクオフセットを追加
 ): Promise<Blob> {
   try {
     if (onProgress) onProgress(10, 'FFmpeg (Wasm) を初期化中...');
@@ -44,25 +43,39 @@ export async function mergeVideoAndAudio(
 
     if (onProgress) onProgress(40, 'FFmpeg で映像と音声を結合中 (H.264 変換)...');
 
+    // ★ videoOffsetMs の適用
+    const ffmpegArgs: string[] = [];
+    if (videoOffsetMs < 0) {
+      // 映像が遅れているので、頭を少しトリミングして進める
+      const skipSec = Math.abs(videoOffsetMs / 1000).toFixed(3);
+      ffmpegArgs.push('-ss', skipSec);
+    } else if (videoOffsetMs > 0) {
+      // 映像を遅らせる場合
+      const delaySec = (videoOffsetMs / 1000).toFixed(3);
+      ffmpegArgs.push('-itsoffset', delaySec);
+    }
+
+    ffmpegArgs.push(
+      '-i', videoInputName,
+      '-i', audioInputName,
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-c:a', 'aac',
+      '-b:a', '192k',
+      '-shortest',
+      outputName
+    );
+
     try {
-      await ff.exec([
-        '-i', videoInputName,
-        '-i', audioInputName,
-        '-c:v', 'libx264',
-        '-preset', 'ultrafast',
-        '-c:a', 'aac',
-        '-b:a', '192k',
-        '-shortest',
-        outputName,
-      ]);
+      await ff.exec(ffmpegArgs);
     } catch {
-      // Aborted() による例外は無視して出力ファイルの読み込みへ進む
+      // Aborted() による例外は無視
     }
 
     if (onProgress) onProgress(90, '結合ファイルを読み込み中...');
 
     const data = await ff.readFile(outputName);
-    
+
     let uint8Array: Uint8Array;
     if (typeof data === 'string') {
       uint8Array = new TextEncoder().encode(data);
