@@ -1,5 +1,6 @@
 // src/App.tsx
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useWakeLock } from './hooks/useWakeLock';
 import { checkBrowserSupport } from './core/compatibility';
 import { UnsupportedNotice } from './components/UnsupportedNotice';
 import { PreviewPlayer } from './components/PreviewPlayer';
@@ -34,6 +35,7 @@ export default function App() {
   const [recordMode, setRecordMode] = useState<RecordMode>('video');
   const [countdown, setCountdown] = useState(3);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  useWakeLock(appState === 'COUNTDOWN' || appState === 'RECORDING');
 
   // 録画中の経過時間
   const [recordingSeconds, setRecordingSeconds] = useState(0);

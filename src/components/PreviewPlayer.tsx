@@ -14,6 +14,7 @@ import {
   Maximize2,
   CircleDot,
 } from 'lucide-react';
+import { useWakeLock } from '../hooks/useWakeLock';
 import { ExportModal } from './ExportModal';
 import { translations, type Language } from '../i18n';
 
@@ -60,6 +61,7 @@ export const PreviewPlayer: React.FC<Props> = ({
   const t = translations[lang];
 
   const [isPlaying, setIsPlaying] = useState(false);
+  useWakeLock(isPlaying);
   const [scaleMode, setScaleMode] = useState<ScaleMode>(500);
   const [offsetMs, setOffsetMs] = useState(-60);
   const [vocalVol, setVocalVol] = useState(1.4);

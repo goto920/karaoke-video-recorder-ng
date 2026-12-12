@@ -9,6 +9,7 @@ import {
   type RenderParams,
 } from '../core/export/audioExport';
 import { mergeVideoAndAudio } from '../core/export/videoMerge';
+import { useWakeLock } from '../hooks/useWakeLock';
 import { type Language } from '../i18n';
 
 interface Props {
@@ -32,11 +33,14 @@ export const ExportModal: React.FC<Props> = ({
   sampleRate,
   renderParams,
 }) => {
-  if (!isOpen) return null;
-
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
   const [progressPct, setProgressPct] = useState(0);
+
+  // 書き出し処理中は絶対にスリープさせない
+  useWakeLock(isOpen && isProcessing);
+
+  if (!isOpen) return null;
 
   const handleExportMaster = async () => {
     setIsProcessing(true);
