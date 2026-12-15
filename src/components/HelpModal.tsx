@@ -15,7 +15,6 @@ export const HelpModal: React.FC<Props> = ({ isOpen, onClose, lang }) => {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
       <div className="bg-slate-900 border border-slate-800 w-full max-w-lg rounded-2xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-        {/* モーダルヘッダー */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-indigo-400 font-bold text-base">
             <HelpCircle className="w-5 h-5" />
@@ -29,7 +28,6 @@ export const HelpModal: React.FC<Props> = ({ isOpen, onClose, lang }) => {
           </button>
         </div>
 
-        {/* 1. レベル & 構図 Tips */}
         <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-4 space-y-2 text-xs">
           <div className="flex items-center gap-1.5 text-emerald-400 font-semibold text-sm">
             <AlertCircle className="w-4 h-4" />
@@ -42,18 +40,16 @@ export const HelpModal: React.FC<Props> = ({ isOpen, onClose, lang }) => {
           </div>
         </div>
 
-        {/* 2. ヘッドホン接続の注意 */}
         <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-4 text-xs text-amber-300/90 leading-relaxed space-y-1">
           <div className="flex items-center gap-1.5 font-bold text-amber-400">
             <Headphones className="w-4 h-4" />
-            <span>イヤホン接続時の注意点</span>
+            <span>{t.headphoneNoticeTitle}</span>
           </div>
           <p>{t.headphoneNotice}</p>
         </div>
 
-        {/* 3. デバイス別推奨環境 */}
         <div className="space-y-3 text-xs">
-          <p className="font-bold text-slate-300 text-sm">🎙️ デバイス別の推奨歌唱スタイル</p>
+          <p className="font-bold text-slate-300 text-sm">{t.recGuideSectionTitle}</p>
 
           <div className="bg-slate-950/40 border border-slate-800/60 rounded-xl p-3.5 space-y-1">
             <p className="font-semibold text-indigo-300">{t.recGuidePcTitle}</p>
@@ -70,7 +66,6 @@ export const HelpModal: React.FC<Props> = ({ isOpen, onClose, lang }) => {
             <p className="text-slate-400 leading-relaxed">{t.recGuideMobileProDesc}</p>
           </div>
 
-          {/* Bluetooth ガイド */}
           <div className="bg-slate-950/40 border border-slate-800/60 rounded-xl p-3.5 space-y-1">
             <p className="font-semibold text-cyan-300 flex items-center gap-1.5">
               <Bluetooth className="w-3.5 h-3.5" />

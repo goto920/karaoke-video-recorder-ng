@@ -610,9 +610,9 @@ export const CalibrationModal: React.FC<Props> = ({
                 </button>
               </div>
               <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                <span>◀ 映像を進める (-800ms)</span>
+                <span>{lang === 'ja' ? '◀ 映像を進める (-800ms)' : '◀ Advance Video (-800ms)'}</span>
                 <span>0ms</span>
-                <span>映像を遅らせる (+200ms) ▶</span>
+                <span>{lang === 'ja' ? '映像を遅らせる (+200ms) ▶' : 'Delay Video (+200ms) ▶'}</span>
               </div>
             </div>
           </div>

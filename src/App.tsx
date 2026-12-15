@@ -8,6 +8,7 @@ import { ReloadPrompt } from './components/ReloadPrompt';
 import { HelpModal } from './components/HelpModal';
 import { CalibrationModal } from './components/CalibrationModal';
 import { createSafeMediaRecorder } from './core/video/mediaRecorderHelper';
+import { BgmStretchEngine } from './core/audio/BgmStretchEngine';
 import { translations, getInitialLanguage, type Language } from './i18n';
 import {
   Mic,
@@ -19,8 +20,11 @@ import {
   CircleDot,
   Settings2,
   RotateCw,
+  RotateCcw,
   HelpCircle,
   Sparkles,
+  Play,
+  Loader2,
 } from 'lucide-react';
 
 type AppState = 'IDLE' | 'COUNTDOWN' | 'RECORDING' | 'PREVIEW';
@@ -41,8 +45,8 @@ export default function App() {
   const [countdown, setCountdown] = useState(3);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
+  const [isPreparingPreview, setIsPreparingPreview] = useState(false);
 
-  // 保存済みキャリブレーション値
   const [savedAudioOffsetMs, setSavedAudioOffsetMs] = useState<number>(() => {
     const val = localStorage.getItem(LS_AUDIO_OFFSET);
     return val !== null ? parseInt(val, 10) : -60;
@@ -68,14 +72,18 @@ export default function App() {
 
   const [bgmName, setBgmName] = useState<string>('');
   const [bgmVol, setBgmVol] = useState(0.8);
-  const bgmBufferRef = useRef<AudioBuffer | null>(null);
-  const bgmGainRef = useRef<GainNode | null>(null);
+  const [bgmSemitones, setBgmSemitones] = useState(0);
+  const [bgmTempo, setBgmTempo] = useState(1.0);
+  const [isBgmPreviewing, setIsBgmPreviewing] = useState(false);
+  const [hasBgmLoaded, setHasBgmLoaded] = useState(false);
+
+  const bgmEngineRef = useRef<BgmStretchEngine | null>(null);
+  const [previewBgmBuffer, setPreviewBgmBuffer] = useState<AudioBuffer | null>(null);
 
   const recordedChunksRef = useRef<Float32Array[]>([]);
   const [recordedVocal, setRecordedVocal] = useState<Float32Array | null>(null);
   const [recordedVideoBlob, setRecordedVideoBlob] = useState<Blob | null>(null);
 
-  // キャリブレーション中の録音データ横取り用コールバック Ref
   const calibrationDataHandlerRef = useRef<((chunk: Float32Array) => void) | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -87,7 +95,6 @@ export default function App() {
   const clipTimerRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const videoBlobsRef = useRef<Blob[]>([]);
-  const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
 
   useEffect(() => {
     setSupport(checkBrowserSupport());
@@ -112,10 +119,16 @@ export default function App() {
   }, [monitorEnabled, monitorVolume]);
 
   useEffect(() => {
-    if (bgmGainRef.current) {
-      bgmGainRef.current.gain.value = bgmVol;
-    }
+    bgmEngineRef.current?.setVolume(bgmVol);
   }, [bgmVol]);
+
+  useEffect(() => {
+    bgmEngineRef.current?.setSemitones(bgmSemitones);
+  }, [bgmSemitones]);
+
+  useEffect(() => {
+    bgmEngineRef.current?.setTempo(bgmTempo);
+  }, [bgmTempo]);
 
   useEffect(() => {
     if (appState === 'IDLE' && isReady && videoRef.current && videoStreamRef.current && recordMode === 'video') {
@@ -164,6 +177,10 @@ export default function App() {
       const workletUrl = `${import.meta.env.BASE_URL}audio-recorder-worklet.js?t=${Date.now()}`;
       await audioCtx.audioWorklet.addModule(workletUrl);
       audioCtxRef.current = audioCtx;
+
+      const engine = new BgmStretchEngine(audioCtx);
+      engine.setVolume(bgmVol);
+      bgmEngineRef.current = engine;
 
       const micStream = new MediaStream([audioTrack]);
       const micSource = audioCtx.createMediaStreamSource(micStream);
@@ -263,26 +280,46 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to change camera facing:', err);
-      alert('カメラの切り替えに失敗しました（背面カメラが非搭載の可能性があります）。');
+      alert(lang === 'ja' ? 'カメラの切り替えに失敗しました。' : 'Failed to switch camera.');
     }
   };
 
   const handleBgmFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !audioCtxRef.current) return;
+    if (!file || !bgmEngineRef.current) return;
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const decoded = await audioCtxRef.current.decodeAudioData(arrayBuffer);
-      bgmBufferRef.current = decoded;
+      setIsBgmPreviewing(false);
+      await bgmEngineRef.current.loadFile(file);
       setBgmName(file.name);
+      setHasBgmLoaded(true);
     } catch (err) {
       console.error(err);
-      alert('音声ファイルのデコードに失敗しました。対応形式: MP3, WAV, AAC, MP4');
+      alert(lang === 'ja' ? '音声ファイルのデコードに失敗しました。' : 'Failed to decode audio file.');
     }
   };
 
-  const handleStartCountdown = () => {
+  const toggleBgmPreview = async () => {
+    if (!bgmEngineRef.current || !hasBgmLoaded) return;
+    if (isBgmPreviewing) {
+      bgmEngineRef.current.stop();
+      setIsBgmPreviewing(false);
+    } else {
+      setIsBgmPreviewing(true);
+      await bgmEngineRef.current.playPreview(0);
+    }
+  };
+
+  const handleStartCountdown = async () => {
+    if (isBgmPreviewing) {
+      bgmEngineRef.current?.stop();
+      setIsBgmPreviewing(false);
+    }
+
+    if (hasBgmLoaded && bgmEngineRef.current) {
+      await bgmEngineRef.current.prepareNode();
+    }
+
     setAppState('COUNTDOWN');
     setCountdown(3);
 
@@ -298,10 +335,10 @@ export default function App() {
     }, 1000);
   };
 
-  const startRecording = () => {
+  const startRecording = async () => {
     if (!audioCtxRef.current || !workletNodeRef.current) return;
     const ctx = audioCtxRef.current;
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended') await ctx.resume();
 
     setAppState('RECORDING');
     setRecordingSeconds(0);
@@ -313,7 +350,6 @@ export default function App() {
       setRecordingSeconds((prev) => prev + 1);
     }, 1000);
 
-    // ★ サンプル精度同期: 0.08秒後に BGM と Worklet 録音を完全同時開始
     const scheduledTime = ctx.currentTime + 0.08;
 
     if (recordMode === 'video' && videoStreamRef.current) {
@@ -329,32 +365,18 @@ export default function App() {
 
     workletNodeRef.current.port.postMessage({ command: 'START_AT', startTime: scheduledTime });
 
-    if (bgmBufferRef.current) {
-      const bgmSource = ctx.createBufferSource();
-      bgmSource.buffer = bgmBufferRef.current;
-
-      const bgmGain = ctx.createGain();
-      bgmGain.gain.value = bgmVol;
-      bgmGain.connect(ctx.destination);
-      bgmGainRef.current = bgmGain;
-
-      bgmSource.connect(bgmGain);
-      bgmSource.start(scheduledTime);
-      bgmSourceRef.current = bgmSource;
+    if (hasBgmLoaded && bgmEngineRef.current) {
+      await bgmEngineRef.current.startAt(scheduledTime, 0);
     }
   };
 
-  const stopRecording = () => {
+  const stopRecording = async () => {
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
     }
 
-    try {
-      bgmSourceRef.current?.stop();
-    } catch {}
-    bgmSourceRef.current = null;
-
+    bgmEngineRef.current?.stop();
     workletNodeRef.current?.port.postMessage({ command: 'STOP' });
 
     const totalLength = recordedChunksRef.current.reduce((acc, c) => acc + c.length, 0);
@@ -366,17 +388,34 @@ export default function App() {
     }
     setRecordedVocal(mergedVocal);
 
-    if (recordMode === 'video' && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.onstop = () => {
-        const mimeType = mediaRecorderRef.current?.mimeType || 'video/webm';
-        const fullBlob = new Blob(videoBlobsRef.current, { type: mimeType });
-        setRecordedVideoBlob(fullBlob);
-        setAppState('PREVIEW');
-      };
-      mediaRecorderRef.current.stop();
-    } else {
-      setRecordedVideoBlob(null);
+    const vocalDurSec = audioCtxRef.current ? totalLength / audioCtxRef.current.sampleRate : 0;
+
+    const finishVideoPromise = new Promise<Blob | null>((resolve) => {
+      if (recordMode === 'video' && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.onstop = () => {
+          const mimeType = mediaRecorderRef.current?.mimeType || 'video/webm';
+          resolve(new Blob(videoBlobsRef.current, { type: mimeType }));
+        };
+        mediaRecorderRef.current.stop();
+      } else {
+        resolve(null);
+      }
+    });
+
+    setIsPreparingPreview(true);
+    try {
+      const [videoBlob, processedBgm] = await Promise.all([
+        finishVideoPromise,
+        bgmEngineRef.current
+          ? bgmEngineRef.current.getProcessedBufferForPreview(vocalDurSec)
+          : Promise.resolve(null),
+      ]);
+
+      setRecordedVideoBlob(videoBlob);
+      setPreviewBgmBuffer(processedBgm);
       setAppState('PREVIEW');
+    } finally {
+      setIsPreparingPreview(false);
     }
   };
 
@@ -384,6 +423,7 @@ export default function App() {
     if (recTimerRef.current) clearInterval(recTimerRef.current);
     setRecordedVideoBlob(null);
     setRecordedVocal(null);
+    setPreviewBgmBuffer(null);
     videoBlobsRef.current = [];
     recordedChunksRef.current = [];
     setRecordingSeconds(0);
@@ -423,7 +463,7 @@ export default function App() {
 
           <button
             onClick={() => setIsHelpOpen(true)}
-            title="使い方・推奨環境"
+            title={t.helpTitle}
             className="p-1 text-slate-400 hover:text-indigo-300 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer"
           >
             <HelpCircle className="w-4 h-4 text-indigo-400" />
@@ -487,14 +527,14 @@ export default function App() {
           <PreviewPlayer
             videoBlob={recordedVideoBlob}
             vocalData={recordedVocal}
-            bgmBuffer={bgmBufferRef.current}
+            bgmBuffer={previewBgmBuffer}
             audioCtx={audioCtxRef.current}
             lang={lang}
             bgmVol={bgmVol}
-            setBgmVol={setBgmVol}
             initialAudioOffsetMs={savedAudioOffsetMs}
             initialVideoOffsetMs={savedVideoOffsetMs}
             onSaveOffsets={handleSaveOffsets}
+            onOpenCalibration={() => setIsCalibrationOpen(true)}
             onReset={handleResetToIdle}
           />
         ) : (
@@ -546,7 +586,14 @@ export default function App() {
                 </div>
               )}
 
-              {isReady && (
+              {isPreparingPreview && (
+                <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-sm gap-2">
+                  <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
+                  <span className="text-xs font-semibold text-slate-200">{t.preparingPreview}</span>
+                </div>
+              )}
+
+              {isReady && !isPreparingPreview && (
                 <div className="absolute bottom-3 right-3 z-20">
                   {appState === 'IDLE' ? (
                     <button
@@ -579,37 +626,122 @@ export default function App() {
 
             {isReady && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
-                  <label className="flex items-center gap-2 text-slate-300 bg-slate-800/80 hover:bg-slate-800 px-3 py-2 rounded-lg border border-slate-700 cursor-pointer transition">
-                    <Music className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                    <span className="truncate">{bgmName ? bgmName : t.selectBgm}</span>
-                    <input
-                      type="file"
-                      accept="audio/*,.wav,.mp3,.aac,.m4a,.opus,.webm,video/*,.mp4"
-                      onChange={handleBgmFileChange}
-                      className="hidden"
-                    />
-                  </label>
-
-                  {bgmBufferRef.current && (
-                    <div className="space-y-1 pt-1">
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>カラオケ伴奏音量</span>
-                        <span className="font-mono text-indigo-400">{Math.round(bgmVol * 100)}%</span>
-                      </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 flex items-center gap-2 text-slate-300 bg-slate-800/80 hover:bg-slate-800 px-3 py-2 rounded-lg border border-slate-700 cursor-pointer transition min-w-0">
+                      <Music className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span className="truncate">{bgmName ? bgmName : t.selectBgm}</span>
                       <input
-                        type="range"
-                        min="0"
-                        max="1.5"
-                        step="0.05"
-                        value={bgmVol}
-                        onChange={(e) => setBgmVol(parseFloat(e.target.value))}
-                        className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                        type="file"
+                        accept="audio/*,.wav,.mp3,.aac,.m4a,.opus,.webm,video/*,.mp4"
+                        onChange={handleBgmFileChange}
+                        className="hidden"
                       />
+                    </label>
+
+                    {hasBgmLoaded && appState === 'IDLE' && (
+                      <button
+                        onClick={toggleBgmPreview}
+                        className={`px-3 py-2 rounded-lg font-semibold transition cursor-pointer flex items-center gap-1 shrink-0 ${
+                          isBgmPreviewing
+                            ? 'bg-amber-600/30 text-amber-300 border border-amber-500/40'
+                            : 'bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/40'
+                        }`}
+                      >
+                        {isBgmPreviewing ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        <span className="text-[11px]">{isBgmPreviewing ? t.btnStopListen : t.btnListen}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {hasBgmLoaded && (
+                    <div className="space-y-2 pt-1 border-t border-slate-800/60">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] text-slate-400">
+                          <span>{t.bgmVolume}</span>
+                          <span className="font-mono text-indigo-400">{Math.round(bgmVol * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1.5"
+                          step="0.05"
+                          value={bgmVol}
+                          onChange={(e) => setBgmVol(parseFloat(e.target.value))}
+                          className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                        <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2 space-y-1">
+                          <div className="flex justify-between items-center text-slate-400">
+                            <span>{t.keyLabel}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-indigo-400">
+                                {bgmSemitones > 0 ? `+${bgmSemitones}` : bgmSemitones}
+                              </span>
+                              <button
+                                onClick={() => setBgmSemitones(0)}
+                                disabled={appState !== 'IDLE' || bgmSemitones === 0}
+                                title={t.resetValue}
+                                className="text-slate-400 hover:text-white transition cursor-pointer disabled:opacity-30"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              onClick={() => setBgmSemitones((s) => Math.max(-12, s - 1))}
+                              disabled={appState !== 'IDLE'}
+                              className="flex-1 bg-slate-800 hover:bg-slate-700 py-1 rounded font-mono font-bold cursor-pointer disabled:opacity-40"
+                            >
+                              ♭ -1
+                            </button>
+                            <button
+                              onClick={() => setBgmSemitones((s) => Math.min(12, s + 1))}
+                              disabled={appState !== 'IDLE'}
+                              className="flex-1 bg-slate-800 hover:bg-slate-700 py-1 rounded font-mono font-bold cursor-pointer disabled:opacity-40"
+                            >
+                              ♯ +1
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2 space-y-1">
+                          <div className="flex justify-between items-center text-slate-400">
+                            <span>{t.speedLabel}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-emerald-400">
+                                {bgmTempo.toFixed(2)}x
+                              </span>
+                              <button
+                                onClick={() => setBgmTempo(1.0)}
+                                disabled={appState !== 'IDLE' || bgmTempo === 1.0}
+                                title={t.resetValue}
+                                className="text-slate-400 hover:text-white transition cursor-pointer disabled:opacity-30"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.6"
+                            max="1.4"
+                            step="0.05"
+                            value={bgmTempo}
+                            disabled={appState !== 'IDLE'}
+                            onChange={(e) => setBgmTempo(parseFloat(e.target.value))}
+                            className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500 disabled:opacity-40 mt-1"
+                          />
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
 
+                {/* デバイス選択 (マイクはOS名称そのまま、カメラ切替は日英切替) */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-300 text-[11px]">
                     <Settings2 className="w-3.5 h-3.5 text-indigo-400" />
@@ -623,7 +755,7 @@ export default function App() {
                     >
                       {audioDevices.map((d, i) => (
                         <option key={d.deviceId || i} value={d.deviceId}>
-                          {d.label || `マイク ${i + 1}`}
+                          {d.label || `${t.micFallback} ${i + 1}`}
                         </option>
                       ))}
                     </select>
@@ -634,14 +766,13 @@ export default function App() {
                         onChange={(e) => handleFacingChange(e.target.value as CameraFacing)}
                         className="bg-slate-950 border border-slate-800 rounded p-1.5 text-slate-200 outline-none text-[11px] truncate cursor-pointer"
                       >
-                        <option value="user">フロント (イン)</option>
-                        <option value="environment">バック (アウト)</option>
+                        <option value="user">{t.camFront}</option>
+                        <option value="environment">{t.camBack}</option>
                       </select>
                     )}
                   </div>
                 </div>
 
-                {/* ★ キャリブレーション起動ボタン ＆ VUメーター */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5 sm:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/60">
                     <button
@@ -650,7 +781,7 @@ export default function App() {
                       className="flex items-center gap-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 px-3 py-1.5 rounded-lg font-semibold text-[11px] transition active:scale-95 cursor-pointer disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                      <span>{lang === 'ja' ? '🎯 タイミング自動測定・同期設定' : '🎯 Sync Calibration'}</span>
+                      <span>{t.btnCalibration}</span>
                     </button>
 
                     <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400">

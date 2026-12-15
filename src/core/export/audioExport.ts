@@ -260,7 +260,7 @@ export async function renderMasterMix(params: RenderParams): Promise<AudioBuffer
   const reverbConvolver = offlineCtx.createConvolver();
   reverbConvolver.buffer = createOfflinePlateIR(offlineCtx);
   const reverbWetGain = offlineCtx.createGain();
-  reverbWetGain.gain.value = (reverb / 100) * 0.65;
+  reverbWetGain.gain.value = (reverb / 100) * 1.4;
 
   vocalDryOut.connect(reverbConvolver);
   reverbConvolver.connect(reverbWetGain);
@@ -272,7 +272,7 @@ export async function renderMasterMix(params: RenderParams): Promise<AudioBuffer
   const delayRight = offlineCtx.createDelay(1.0);
   delayRight.delayTime.value = tDotted8th;
   const delayFeedback = offlineCtx.createGain();
-  delayFeedback.gain.value = 0.35;
+  delayFeedback.gain.value = 0.25;
 
   const delayPannerL = offlineCtx.createStereoPanner ? offlineCtx.createStereoPanner() : null;
   const delayPannerR = offlineCtx.createStereoPanner ? offlineCtx.createStereoPanner() : null;
@@ -280,7 +280,7 @@ export async function renderMasterMix(params: RenderParams): Promise<AudioBuffer
   if (delayPannerR) delayPannerR.pan.value = 0.7;
 
   const delayWetGain = offlineCtx.createGain();
-  delayWetGain.gain.value = (delay / 100) * 0.45;
+  delayWetGain.gain.value = (delay / 100) * 0.22;
 
   vocalDryOut.connect(delayLeft);
   delayLeft.connect(delayRight);

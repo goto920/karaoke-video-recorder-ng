@@ -11,3 +11,14 @@ declare module '@breezystack/lamejs' {
     flush(): Int8Array;
   }
 }
+
+declare module 'signalsmith-stretch' {
+  export default function SignalsmithStretch(
+    ctx: BaseAudioContext,
+    options?: {
+      numberOfInputs?: number;
+      numberOfOutputs?: number;
+      outputChannelCount?: number[];
+    }
+  ): Promise<any>;
+}
