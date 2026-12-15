@@ -21,6 +21,7 @@ interface Props {
   vocalData: Float32Array;
   sampleRate: number;
   renderParams: Omit<RenderParams, 'vocalData' | 'bgmBuffer' | 'sampleRate'>;
+  videoOffsetMs: number;
 }
 
 export const ExportModal: React.FC<Props> = ({
@@ -32,12 +33,12 @@ export const ExportModal: React.FC<Props> = ({
   vocalData,
   sampleRate,
   renderParams,
+  videoOffsetMs,
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
   const [progressPct, setProgressPct] = useState(0);
 
-  // 書き出し処理中は絶対にスリープさせない
   useWakeLock(isOpen && isProcessing);
 
   if (!isOpen) return null;
@@ -60,7 +61,7 @@ export const ExportModal: React.FC<Props> = ({
 
       if (videoBlob) {
         setProgressMsg(lang === 'ja' ? '映像と音声を合体中...' : 'Merging video and audio...');
-        
+
         const fakeProgress = setInterval(() => {
           setProgressPct((prev) => (prev < 95 ? prev + 1 : prev));
         }, 500);
@@ -70,7 +71,8 @@ export const ExportModal: React.FC<Props> = ({
           masterAudioBuffer,
           (_pct: number, msg: string) => {
             setProgressMsg(msg);
-          }
+          },
+          videoOffsetMs
         );
 
         clearInterval(fakeProgress);
@@ -92,7 +94,7 @@ export const ExportModal: React.FC<Props> = ({
       }, 1200);
     } catch (err) {
       console.error(err);
-      alert('書き出し処理中にエラーが発生しました');
+      alert(lang === 'ja' ? '書き出し処理中にエラーが発生しました' : 'Export failed');
       setIsProcessing(false);
     }
   };
@@ -141,7 +143,7 @@ export const ExportModal: React.FC<Props> = ({
       }, 1200);
     } catch (err) {
       console.error(err);
-      alert('トラック書き出し中にエラーが発生しました');
+      alert(lang === 'ja' ? 'トラック書き出し中にエラーが発生しました' : 'Stem export failed');
       setIsProcessing(false);
     }
   };

@@ -7,12 +7,14 @@ import {
   Sliders,
   Volume2,
   Mic,
+  Video,
   ChevronDown,
   Sparkles,
   SlidersHorizontal,
   SkipBack,
   Maximize2,
   CircleDot,
+  Save,
 } from 'lucide-react';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { ExportModal } from './ExportModal';
@@ -28,6 +30,9 @@ interface Props {
   lang: Language;
   bgmVol: number;
   setBgmVol: (vol: number) => void;
+  initialAudioOffsetMs: number;
+  initialVideoOffsetMs: number;
+  onSaveOffsets: (audioMs: number, videoMs: number) => void;
   onReset: () => void;
 }
 
@@ -56,22 +61,31 @@ export const PreviewPlayer: React.FC<Props> = ({
   lang,
   bgmVol,
   setBgmVol,
+  initialAudioOffsetMs,
+  initialVideoOffsetMs,
+  onSaveOffsets,
   onReset,
 }) => {
   const t = translations[lang];
 
   const [isPlaying, setIsPlaying] = useState(false);
   useWakeLock(isPlaying);
+
   const [scaleMode, setScaleMode] = useState<ScaleMode>(500);
-  const [offsetMs, setOffsetMs] = useState(-60);
+  // ★ 2軸オフセット
+  const [audioOffsetMs, setAudioOffsetMs] = useState(initialAudioOffsetMs);
+  const [videoOffsetMs, setVideoOffsetMs] = useState(initialVideoOffsetMs);
+  const [savedNotice, setSavedNotice] = useState(false);
+
   const [vocalVol, setVocalVol] = useState(1.4);
   const [masterVol, setMasterVol] = useState(1.0);
   const [duration, setDuration] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
 
   const animFrameRef = useRef<number | null>(null);
-  const playbackStartTimeRef = useRef<number>(0);
+  const playbackBaseTimeRef = useRef<number>(0);
   const startOffsetRef = useRef<number>(0);
+  const videoSyncDebounceRef = useRef<number | null>(null);
 
   const [showFxRack, setShowFxRack] = useState(false);
   const [clarity, setClarity] = useState(50);
@@ -107,6 +121,9 @@ export const PreviewPlayer: React.FC<Props> = ({
   const plateIRBufferRef = useRef<AudioBuffer | null>(null);
   const [isExportOpen, setIsExportOpen] = useState(false);
 
+  // 1.5秒のベースディレイで最大 -1000ms の音声巻き戻しを許容
+  const BASE_DELAY_SEC = 1.5;
+
   useEffect(() => {
     plateIRBufferRef.current = createPlateReverbIR(audioCtx);
 
@@ -139,6 +156,7 @@ export const PreviewPlayer: React.FC<Props> = ({
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       stopAudio();
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (videoSyncDebounceRef.current) clearTimeout(videoSyncDebounceRef.current);
     };
   }, [videoBlob, vocalData, bgmBuffer, audioCtx]);
 
@@ -148,14 +166,13 @@ export const PreviewPlayer: React.FC<Props> = ({
     if (masterGainRef.current) masterGainRef.current.gain.value = masterVol;
   }, [bgmVol, vocalVol, masterVol]);
 
-  const BASE_DELAY_SEC = 1.2;
-
+  // Audio Offset (歌声タイミング) のリアルタイム反映
   useEffect(() => {
     if (vocalDelayRef.current && audioCtx) {
-      const targetDelaySec = Math.max(0, BASE_DELAY_SEC + offsetMs / 1000);
+      const targetDelaySec = Math.max(0, BASE_DELAY_SEC + audioOffsetMs / 1000);
       vocalDelayRef.current.delayTime.setTargetAtTime(targetDelaySec, audioCtx.currentTime, 0.03);
     }
-  }, [offsetMs, audioCtx]);
+  }, [audioOffsetMs, audioCtx]);
 
   useEffect(() => {
     if (eqMidCutRef.current && eqHighBoostRef.current) {
@@ -248,7 +265,8 @@ export const PreviewPlayer: React.FC<Props> = ({
 
   const updateProgress = () => {
     if (!isPlaying) return;
-    const elapsed = audioCtx.currentTime - playbackStartTimeRef.current;
+    // 音楽が実際に鳴り始める BASE_DELAY_SEC 後からカウントを開始
+    const elapsed = Math.max(0, audioCtx.currentTime - playbackBaseTimeRef.current);
     const cur = startOffsetRef.current + elapsed;
 
     setCurrentTime(cur);
@@ -271,14 +289,15 @@ export const PreviewPlayer: React.FC<Props> = ({
     vocalSourceRef.current = null;
   };
 
-  const playAll = (fromOffset = 0) => {
+  const playAll = (fromOffset = 0, overrideVideoOffsetMs = videoOffsetMs) => {
     stopAudio();
     if (audioCtx.state === 'suspended') {
       audioCtx.resume();
     }
 
     const now = audioCtx.currentTime + 0.05;
-    playbackStartTimeRef.current = now;
+    const baseTime = now + BASE_DELAY_SEC; // 音楽（BGM=0ms）の基準点
+    playbackBaseTimeRef.current = baseTime;
     startOffsetRef.current = fromOffset;
 
     const masterLimiter = audioCtx.createDynamicsCompressor();
@@ -323,8 +342,8 @@ export const PreviewPlayer: React.FC<Props> = ({
     bgmGain.connect(maximizerComp);
     bgmGainRef.current = bgmGain;
 
-    const vocalDelay = audioCtx.createDelay(2.5);
-    vocalDelay.delayTime.value = Math.max(0, BASE_DELAY_SEC + offsetMs / 1000);
+    const vocalDelay = audioCtx.createDelay(3.0);
+    vocalDelay.delayTime.value = Math.max(0, BASE_DELAY_SEC + audioOffsetMs / 1000);
     vocalDelayRef.current = vocalDelay;
 
     const eqLowCut = audioCtx.createBiquadFilter();
@@ -336,12 +355,14 @@ export const PreviewPlayer: React.FC<Props> = ({
     eqMidCut.frequency.value = 350;
     eqMidCut.Q.value = 1.0;
     eqMidCut.gain.value = -5 * (clarity / 100);
+    eqMidCutRef.current = eqMidCut;
 
     const eqHighBoost = audioCtx.createBiquadFilter();
     eqHighBoost.type = 'peaking';
     eqHighBoost.frequency.value = 3500;
     eqHighBoost.Q.value = 1.2;
     eqHighBoost.gain.value = 6 * (clarity / 100);
+    eqHighBoostRef.current = eqHighBoost;
 
     const vocalComp = audioCtx.createDynamicsCompressor();
     const compFactor = comp / 100;
@@ -427,7 +448,7 @@ export const PreviewPlayer: React.FC<Props> = ({
       const bgmSrc = audioCtx.createBufferSource();
       bgmSrc.buffer = bgmBuffer;
       bgmSrc.connect(bgmGain);
-      bgmSrc.start(now + BASE_DELAY_SEC, fromOffset);
+      bgmSrc.start(baseTime, fromOffset);
       bgmSourceRef.current = bgmSrc;
     }
 
@@ -439,14 +460,20 @@ export const PreviewPlayer: React.FC<Props> = ({
       vocalSourceRef.current = vocalSrc;
     }
 
+    // ★ 映像の再生（videoOffsetMs 適用）
     if (videoRef.current) {
-      videoRef.current.currentTime = fromOffset;
+      const vOffSec = overrideVideoOffsetMs / 1000;
+      const videoStartPos = fromOffset + Math.max(0, -vOffSec);
+      const videoPlayDelayMs = (0.05 + BASE_DELAY_SEC + Math.max(0, vOffSec)) * 1000;
+
+      videoRef.current.currentTime = videoStartPos;
       setTimeout(() => {
         videoRef.current?.play().catch(() => {});
-      }, 50 + BASE_DELAY_SEC * 1000);
+      }, videoPlayDelayMs);
     }
 
     setIsPlaying(true);
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     animFrameRef.current = requestAnimationFrame(updateProgress);
   };
 
@@ -471,16 +498,37 @@ export const PreviewPlayer: React.FC<Props> = ({
     pauseAll();
     setCurrentTime(0);
     startOffsetRef.current = 0;
-    if (videoRef.current) videoRef.current.currentTime = 0;
+    if (videoRef.current) {
+      videoRef.current.currentTime = Math.max(0, -videoOffsetMs / 1000);
+    }
   };
 
   const handleSeek = (newTime: number) => {
     setCurrentTime(newTime);
     startOffsetRef.current = newTime;
-    if (videoRef.current) videoRef.current.currentTime = newTime;
+    if (videoRef.current) {
+      videoRef.current.currentTime = newTime + Math.max(0, -videoOffsetMs / 1000);
+    }
     if (isPlaying) {
       playAll(newTime);
     }
+  };
+
+  // Video Offset 変更時はデバウンスしてフリーズ防止しつつ再同期
+  const handleVideoOffsetChange = (newOffset: number) => {
+    setVideoOffsetMs(newOffset);
+    if (isPlaying) {
+      if (videoSyncDebounceRef.current) clearTimeout(videoSyncDebounceRef.current);
+      videoSyncDebounceRef.current = window.setTimeout(() => {
+        playAll(currentTime, newOffset);
+      }, 150);
+    }
+  };
+
+  const handleSaveCurrentOffsets = () => {
+    onSaveOffsets(audioOffsetMs, videoOffsetMs);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2000);
   };
 
   const toggleFullscreen = () => {
@@ -506,7 +554,6 @@ export const PreviewPlayer: React.FC<Props> = ({
 
   return (
     <div className="w-full flex flex-col gap-4">
-      {/* ★ 16:9 厳格固定のコンパクトプレビューコンテナ */}
       <div
         ref={videoContainerRef}
         className="relative w-full max-w-lg mx-auto aspect-video max-h-[40vh] bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center group"
@@ -594,7 +641,10 @@ export const PreviewPlayer: React.FC<Props> = ({
         </div>
 
         <button
-          onClick={() => setIsExportOpen(true)}
+          onClick={() => {
+            pauseAll();
+            setIsExportOpen(true);
+          }}
           className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-2 rounded-lg transition active:scale-95 cursor-pointer shadow text-xs sm:text-sm"
         >
           <Download className="w-4 h-4" />
@@ -602,81 +652,132 @@ export const PreviewPlayer: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* タイミング & バランス */}
+      {/* ★ 2軸タイミング調整 & 音量バランス */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
-        <div className="space-y-2 pb-3 border-b border-slate-800/60">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+        <div className="space-y-3 pb-3 border-b border-slate-800/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
               <Sliders className="w-3.5 h-3.5 text-indigo-400" />
-              <span>{videoBlob ? t.syncOffsetVideoTitle : t.syncOffsetTitle}</span>
-              <span className="font-mono text-indigo-400 font-bold ml-1">
-                {offsetMs > 0 ? `+${offsetMs}` : offsetMs} ms
-              </span>
+              <span>{lang === 'ja' ? 'タイミング同期調整' : 'Timing Sync'}</span>
             </span>
 
-            <div className="flex items-center bg-slate-950 border border-slate-800 p-0.5 rounded-lg text-[10px] font-mono self-start sm:self-auto">
-              <span className="text-slate-500 px-1.5">Scale:</span>
+            <div className="flex items-center gap-2">
+              {/* スケール切替 */}
+              <div className="flex items-center bg-slate-950 border border-slate-800 p-0.5 rounded-lg text-[10px] font-mono">
+                <button
+                  onClick={() => setScaleMode(200)}
+                  className={`px-2 py-0.5 rounded transition cursor-pointer ${
+                    scaleMode === 200 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  200
+                </button>
+                <button
+                  onClick={() => setScaleMode(500)}
+                  className={`px-2 py-0.5 rounded transition cursor-pointer ${
+                    scaleMode === 500 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  500
+                </button>
+                <button
+                  onClick={() => setScaleMode(1000)}
+                  className={`px-2 py-0.5 rounded transition cursor-pointer ${
+                    scaleMode === 1000 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  1000
+                </button>
+              </div>
+
+              {/* 端末設定に保存 */}
               <button
-                onClick={() => setScaleMode(200)}
-                className={`px-2 py-0.5 rounded transition cursor-pointer ${
-                  scaleMode === 200 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
-                }`}
+                onClick={handleSaveCurrentOffsets}
+                className="flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-lg text-[10px] font-semibold transition cursor-pointer"
+                title="この調整値を端末に記憶する"
               >
-                200
-              </button>
-              <button
-                onClick={() => setScaleMode(500)}
-                className={`px-2 py-0.5 rounded transition cursor-pointer ${
-                  scaleMode === 500 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                500
-              </button>
-              <button
-                onClick={() => setScaleMode(1000)}
-                className={`px-2 py-0.5 rounded transition cursor-pointer ${
-                  scaleMode === 1000 ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                1000
+                <Save className="w-3 h-3" />
+                <span>{savedNotice ? '保存済み!' : '値を記憶'}</span>
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 pt-1">
-            <button
-              onClick={() => setOffsetMs((prev) => Math.max(minRange, prev - 5))}
-              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono font-bold rounded-lg transition active:scale-95 shrink-0 cursor-pointer"
-            >
-              -5ms
-            </button>
-
-            <div className="flex-1 space-y-1">
+          {/* 軸①: 歌声のタイミング (BGM ⇄ 歌声) */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-indigo-300 flex items-center gap-1 font-medium">
+                <Mic className="w-3 h-3" />
+                <span>{lang === 'ja' ? '歌声タイミング (BGMとの同期)' : 'Vocal Sync (vs BGM)'}</span>
+              </span>
+              <span className="font-mono text-indigo-400 font-bold">
+                {audioOffsetMs > 0 ? `+${audioOffsetMs}` : audioOffsetMs} ms
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setAudioOffsetMs((p) => Math.max(minRange, p - 5))}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-mono rounded cursor-pointer"
+              >
+                -5
+              </button>
               <input
                 type="range"
                 min={minRange}
                 max={maxRange}
                 step="5"
-                value={offsetMs}
-                onChange={(e) => setOffsetMs(parseInt(e.target.value, 10))}
-                className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                value={audioOffsetMs}
+                onChange={(e) => setAudioOffsetMs(parseInt(e.target.value, 10))}
+                className="flex-1 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
               />
-              <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                <span className="text-indigo-400">◀ 歌を進める・早くする ({minRange}ms)</span>
-                <span>0ms</span>
-                <span>+{maxRange}ms ▶</span>
+              <button
+                onClick={() => setAudioOffsetMs((p) => Math.min(maxRange, p + 5))}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-mono rounded cursor-pointer"
+              >
+                +5
+              </button>
+            </div>
+          </div>
+
+          {/* 軸②: 映像のリップシンク (音楽 ⇄ カメラ映像) ※動画がある時のみ */}
+          {videoBlob && (
+            <div className="space-y-1 pt-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-emerald-300 flex items-center gap-1 font-medium">
+                  <Video className="w-3 h-3" />
+                  <span>{lang === 'ja' ? '映像リップシンク (口と音の同期)' : 'Video Lip-Sync'}</span>
+                </span>
+                <span className="font-mono text-emerald-400 font-bold">
+                  {videoOffsetMs > 0 ? `+${videoOffsetMs}` : videoOffsetMs} ms
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleVideoOffsetChange(Math.max(minRange, videoOffsetMs - 10))}
+                  className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-mono rounded cursor-pointer"
+                >
+                  -10
+                </button>
+                <input
+                  type="range"
+                  min={minRange}
+                  max={maxRange}
+                  step="5"
+                  value={videoOffsetMs}
+                  onChange={(e) => handleVideoOffsetChange(parseInt(e.target.value, 10))}
+                  className="flex-1 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                />
+                <button
+                  onClick={() => handleVideoOffsetChange(Math.min(maxRange, videoOffsetMs + 10))}
+                  className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-[10px] font-mono rounded cursor-pointer"
+                >
+                  +10
+                </button>
               </div>
             </div>
-
-            <button
-              onClick={() => setOffsetMs((prev) => Math.min(maxRange, prev + 5))}
-              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono font-bold rounded-lg transition active:scale-95 shrink-0 cursor-pointer"
-            >
-              +5ms
-            </button>
-          </div>
+          )}
         </div>
 
+        {/* 音量バランス */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-1">
             <div className="flex justify-between text-xs text-slate-400">
@@ -728,7 +829,7 @@ export const PreviewPlayer: React.FC<Props> = ({
               step="0.05"
               value={masterVol}
               onChange={(e) => setMasterVol(parseFloat(e.target.value))}
-              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
             />
           </div>
         </div>
@@ -894,7 +995,7 @@ export const PreviewPlayer: React.FC<Props> = ({
         vocalData={vocalData}
         sampleRate={audioCtx.sampleRate}
         renderParams={{
-          offsetMs,
+          offsetMs: audioOffsetMs,
           bgmVol,
           vocalVol,
           masterVol,
@@ -905,6 +1006,7 @@ export const PreviewPlayer: React.FC<Props> = ({
           bpm,
           maximizer,
         }}
+        videoOffsetMs={videoOffsetMs}
       />
     </div>
   );

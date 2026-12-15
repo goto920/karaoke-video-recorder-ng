@@ -6,6 +6,7 @@ import { UnsupportedNotice } from './components/UnsupportedNotice';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { ReloadPrompt } from './components/ReloadPrompt';
 import { HelpModal } from './components/HelpModal';
+import { CalibrationModal } from './components/CalibrationModal';
 import { createSafeMediaRecorder } from './core/video/mediaRecorderHelper';
 import { translations, getInitialLanguage, type Language } from './i18n';
 import {
@@ -19,11 +20,15 @@ import {
   Settings2,
   RotateCw,
   HelpCircle,
+  Sparkles,
 } from 'lucide-react';
 
 type AppState = 'IDLE' | 'COUNTDOWN' | 'RECORDING' | 'PREVIEW';
 type RecordMode = 'video' | 'audio';
 type CameraFacing = 'user' | 'environment';
+
+const LS_AUDIO_OFFSET = 'karaoke_audio_offset_ms';
+const LS_VIDEO_OFFSET = 'karaoke_video_offset_ms';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(getInitialLanguage);
@@ -35,35 +40,44 @@ export default function App() {
   const [recordMode, setRecordMode] = useState<RecordMode>('video');
   const [countdown, setCountdown] = useState(3);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
+
+  // 保存済みキャリブレーション値
+  const [savedAudioOffsetMs, setSavedAudioOffsetMs] = useState<number>(() => {
+    const val = localStorage.getItem(LS_AUDIO_OFFSET);
+    return val !== null ? parseInt(val, 10) : -60;
+  });
+  const [savedVideoOffsetMs, setSavedVideoOffsetMs] = useState<number>(() => {
+    const val = localStorage.getItem(LS_VIDEO_OFFSET);
+    return val !== null ? parseInt(val, 10) : 0;
+  });
+
   useWakeLock(appState === 'COUNTDOWN' || appState === 'RECORDING');
 
-  // 録画中の経過時間
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const recTimerRef = useRef<number | null>(null);
 
-  // デバイス一覧
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState<string>('');
   const [selectedFacing, setSelectedFacing] = useState<CameraFacing>('user');
 
-  // マイク & VU
   const [vuDb, setVuDb] = useState(-60);
   const [isClipped, setIsClipped] = useState(false);
   const [monitorEnabled] = useState(false);
   const [monitorVolume] = useState(0.5);
 
-  // 音源（BGM）
   const [bgmName, setBgmName] = useState<string>('');
   const [bgmVol, setBgmVol] = useState(0.8);
   const bgmBufferRef = useRef<AudioBuffer | null>(null);
   const bgmGainRef = useRef<GainNode | null>(null);
 
-  // 録音・録画データ
   const recordedChunksRef = useRef<Float32Array[]>([]);
   const [recordedVocal, setRecordedVocal] = useState<Float32Array | null>(null);
   const [recordedVideoBlob, setRecordedVideoBlob] = useState<Blob | null>(null);
 
-  // 参照
+  // キャリブレーション中の録音データ横取り用コールバック Ref
+  const calibrationDataHandlerRef = useRef<((chunk: Float32Array) => void) | null>(null);
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -82,6 +96,13 @@ export default function App() {
   const handleLanguageChange = (newLang: Language) => {
     setLang(newLang);
     localStorage.setItem('karaoke_lang', newLang);
+  };
+
+  const handleSaveOffsets = (audioMs: number, videoMs: number) => {
+    setSavedAudioOffsetMs(audioMs);
+    setSavedVideoOffsetMs(videoMs);
+    localStorage.setItem(LS_AUDIO_OFFSET, String(audioMs));
+    localStorage.setItem(LS_VIDEO_OFFSET, String(videoMs));
   };
 
   useEffect(() => {
@@ -174,7 +195,12 @@ export default function App() {
             clipTimerRef.current = window.setTimeout(() => setIsClipped(false), 1500);
           }
         } else if (e.data.type === 'DATA') {
-          recordedChunksRef.current.push(new Float32Array(e.data.buffer));
+          const chunk = new Float32Array(e.data.buffer);
+          if (calibrationDataHandlerRef.current) {
+            calibrationDataHandlerRef.current(chunk);
+          } else {
+            recordedChunksRef.current.push(chunk);
+          }
         }
       };
       micSource.connect(workletNode);
@@ -287,6 +313,9 @@ export default function App() {
       setRecordingSeconds((prev) => prev + 1);
     }, 1000);
 
+    // ★ サンプル精度同期: 0.08秒後に BGM と Worklet 録音を完全同時開始
+    const scheduledTime = ctx.currentTime + 0.08;
+
     if (recordMode === 'video' && videoStreamRef.current) {
       const recorder = createSafeMediaRecorder(videoStreamRef.current);
       recorder.ondataavailable = (e) => {
@@ -298,7 +327,7 @@ export default function App() {
       mediaRecorderRef.current = recorder;
     }
 
-    workletNodeRef.current.port.postMessage({ command: 'START' });
+    workletNodeRef.current.port.postMessage({ command: 'START_AT', startTime: scheduledTime });
 
     if (bgmBufferRef.current) {
       const bgmSource = ctx.createBufferSource();
@@ -310,7 +339,7 @@ export default function App() {
       bgmGainRef.current = bgmGain;
 
       bgmSource.connect(bgmGain);
-      bgmSource.start();
+      bgmSource.start(scheduledTime);
       bgmSourceRef.current = bgmSource;
     }
   };
@@ -381,8 +410,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-2 md:p-4 flex flex-col items-center overflow-y-auto pb-8">
-      <div className="w-full max-w-2xl p-4 md:p-6 flex flex-col items-center gap-5">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-2 md:p-4 flex flex-col items-center">
       <header className="w-full max-w-2xl flex items-center justify-between py-2 border-b border-slate-800 mb-3">
         <h1 className="text-lg font-bold tracking-tight flex items-center gap-2">
           <span>🎤</span> {t.appTitle}
@@ -464,14 +492,16 @@ export default function App() {
             lang={lang}
             bgmVol={bgmVol}
             setBgmVol={setBgmVol}
+            initialAudioOffsetMs={savedAudioOffsetMs}
+            initialVideoOffsetMs={savedVideoOffsetMs}
+            onSaveOffsets={handleSaveOffsets}
             onReset={handleResetToIdle}
           />
         ) : (
           <>
-            {/* ★ 16:9 の横長比率を絶対に死守するコンパクトなコンテナ (style={{ aspectRatio: '16/9', maxHeight: '36vh' }}) */}
             <div
-              className="relative w-full max-w-lg mx-auto bg-black rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center"
-              style={{ aspectRatio: '16/9', maxHeight: '36vh' }}
+              className="relative w-full mx-auto bg-black rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center"
+              style={{ aspectRatio: '16/9', maxHeight: '42vh' }}
             >
               {recordMode === 'video' ? (
                 <video
@@ -611,7 +641,30 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2 sm:col-span-2">
+                {/* ★ キャリブレーション起動ボタン ＆ VUメーター */}
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5 sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/60">
+                    <button
+                      onClick={() => setIsCalibrationOpen(true)}
+                      disabled={appState !== 'IDLE'}
+                      className="flex items-center gap-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 px-3 py-1.5 rounded-lg font-semibold text-[11px] transition active:scale-95 cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>{lang === 'ja' ? '🎯 タイミング自動測定・同期設定' : '🎯 Sync Calibration'}</span>
+                    </button>
+
+                    <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400">
+                      <span className="bg-slate-950 px-2 py-1 rounded border border-slate-800">
+                        Audio: <strong className="text-indigo-400">{savedAudioOffsetMs}ms</strong>
+                      </span>
+                      {recordMode === 'video' && (
+                        <span className="bg-slate-950 px-2 py-1 rounded border border-slate-800">
+                          Video: <strong className="text-emerald-400">{savedVideoOffsetMs}ms</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between text-[11px]">
                     <div className="flex items-center gap-1.5 text-slate-300 font-medium">
                       <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
@@ -643,8 +696,21 @@ export default function App() {
       </footer>
 
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} lang={lang} />
+      <CalibrationModal
+        isOpen={isCalibrationOpen}
+        onClose={() => setIsCalibrationOpen(false)}
+        lang={lang}
+        audioCtx={audioCtxRef.current}
+        workletNode={workletNodeRef.current}
+        videoStream={videoStreamRef.current}
+        registerDataHandler={(handler) => {
+          calibrationDataHandlerRef.current = handler;
+        }}
+        initialAudioOffsetMs={savedAudioOffsetMs}
+        initialVideoOffsetMs={savedVideoOffsetMs}
+        onSave={handleSaveOffsets}
+      />
       <ReloadPrompt lang={lang} />
     </div>
-   </div>
   );
 }
