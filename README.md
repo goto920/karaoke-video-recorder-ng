@@ -3,8 +3,11 @@
 ブラウザだけで完結する、高音質・低遅延ボーカルレコーディング＆カラオケ練習用 PWA アプリケーションです。  
 通話用フィルターによる音質劣化や録音時のジッターを排除し、スマホ・iPad・PC だけで本格的なボーカル録音・エフェクト処理・MP4/MP3書き出しまでを手軽に行えます。
 
----
+## 🔗 Live Demo
+- **Web App**: [https://goto920.github.io/karaoke-video-recorder-ng/](https://goto920.github.io/karaoke-video-recorder-ng/)
 
+
+---
 ## ✨ 主な特徴・機能
 
 ### 1. ピュアな高音質マイク録音
